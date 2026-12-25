@@ -302,21 +302,21 @@ export default function App() {
     } catch {
       // connection may close while restarting
     }
-    // Wait briefly for the old process to exit, then poll /api/health until the new PID responds
+    // Wait briefly for the old process to exit, then poll /api/health until a NEW PID responds
     const startedAt = Date.now();
     const poll = async () => {
-      await new Promise((r) => setTimeout(r, 1400));
-      while (Date.now() - startedAt < 20000) {
+      await new Promise((r) => setTimeout(r, 1200));
+      while (Date.now() - startedAt < 22000) {
         try {
           const h = (await api.health()) as HealthResponse & { pid?: number };
-          if (h && (!oldPid || !h.pid || h.pid !== oldPid || Date.now() - startedAt > 3500)) {
+          if (h && (!oldPid || (h.pid && h.pid !== oldPid))) {
             window.location.reload();
             return;
           }
         } catch {
           // still restarting
         }
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 450));
       }
       setRestartingBackend(false);
       window.location.reload();
@@ -852,7 +852,11 @@ export default function App() {
                 style={{ opacity: 0.82 }}
                 disabled={restartingBackend}
                 onClick={() => void handleRestartBackend()}
-                title="Restart Python 3.14.11t backend on port 8765 and reload UI automatically"
+                title={`Restart Python 3.14.11t backend on port 8765 and reload UI${
+                  (health as (HealthResponse & { pid?: number }) | null)?.pid
+                    ? ` (live PID ${(health as HealthResponse & { pid?: number }).pid})`
+                    : ""
+                }`}
               >
                 <span className="left-nav-btn-left">
                   <ServerCog size={15} className={restartingBackend ? "spin-icon" : ""} />
