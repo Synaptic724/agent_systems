@@ -4,8 +4,7 @@
 # dependencies = [
 #   "nats-py>=2.9.0",
 #   "mcp>=2.0.0",
-#   "keyring>=25.0.0",
-#   "psycopg[binary]>=3.2.0",
+#   "pg8000>=1.31.0",
 # ]
 # ///
 """Stdio MCP server giving any registered agent private mailboxes, pub/sub rooms, and presence.

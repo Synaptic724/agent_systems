@@ -575,12 +575,12 @@ def _scan_claude_local_usage_sync() -> dict[str, Any]:
             if st.st_mtime >= cut_7d_ts:
                 files_7d.append(p)
 
-    for p in files_7d:
+    def _scan_one_claude_file(p: Path) -> Optional[tuple[str, dict[str, Any]]]:
         key = str(p)
         try:
             st = p.stat()
         except OSError:
-            continue
+            return None
         size = st.st_size
         cached = disk_cache.get(key)
         if (
@@ -629,7 +629,6 @@ def _scan_claude_local_usage_sync() -> dict[str, Any]:
                         out_t = int(usage.get("output_tokens") or 0)
                         if in_t == 0 and cc_t == 0 and cr_t == 0 and out_t == 0:
                             continue
-                        # Deduplicate streaming chunks by message.id (or requestId fallback)
                         msg_id = str(msg.get("id") or obj.get("requestId") or obj.get("uuid") or "")
                         if not msg_id:
                             msg_id = f"ts_{ts_epoch:.3f}_{out_t}"
@@ -640,9 +639,20 @@ def _scan_claude_local_usage_sync() -> dict[str, Any]:
             except OSError:
                 pass
 
-        # Prune records older than 7d to keep the cache tiny
         pruned = {mid: rec for mid, rec in records.items() if float(rec[0]) >= cut_7d_ts}
-        next_cache[key] = {"offset": offset, "size": size, "records": pruned}
+        return key, {"offset": offset, "size": size, "records": pruned}
+
+    # Parallel multi-core scan (runs truly lock-free across CPU cores on Python 3.14t)
+    workers = min(8, max(2, len(files_7d), os.cpu_count() or 4))
+    if len(files_7d) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            for item in ex.map(_scan_one_claude_file, files_7d):
+                if item is not None:
+                    next_cache[item[0]] = item[1]
+    elif len(files_7d) == 1:
+        item = _scan_one_claude_file(files_7d[0])
+        if item is not None:
+            next_cache[item[0]] = item[1]
 
     _save_usage_disk_cache(next_cache)
 

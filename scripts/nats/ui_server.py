@@ -5,19 +5,22 @@
 #   "fastapi>=0.115.0",
 #   "uvicorn>=0.32.0",
 #   "nats-py>=2.9.0",
-#   "keyring>=25.0.0",
-#   "psycopg[binary]>=3.2.0",
+#   "pg8000>=1.31.0",
 # ]
 # ///
 """FastAPI + SSE backend for AgentCommand (AgentWatch + MessageHub).
 
+Runs natively on free-threaded Python 3.14.11t (``GIL_ENABLED=False``) using
+pure-Python ``pg8000`` and stdlib ``ctypes`` Windows Credential Manager access.
+
 Serves:
 - AgentWatch API: groups, known session binding/discovery, Start/Stop, live SSE turns
 - MessageHub API: NATS JetStream + Postgres rooms, 15-min active/inactive board, DMs
+- Provider Settings & Usage API: Antigravity, Claude Code, OpenCode, Unsloth Studio, Codex
 - Built React TypeScript SPA from ``ui/dist/`` on http://127.0.0.1:8765
 
 Run with:
-    uv run --python 3.14.11 scripts/nats/ui_server.py
+    uv run --python cpython-3.14.11+freethreaded-windows-x86_64-none scripts/nats/ui_server.py
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from typing import Any, Optional
 import uuid
 
@@ -250,8 +254,14 @@ async def api_health() -> dict[str, Any]:
     except Exception as exc:
         nats_err = str(exc)
 
+    gil_fn = getattr(sys, "_is_gil_enabled", None)
     return {
         "ok": bool(pg_health.get("connected")) and nats_ok,
+        "python": {
+            "version": sys.version.split()[0],
+            "free_threaded": bool(callable(gil_fn) and not gil_fn()),
+            "gil_enabled": bool(gil_fn()) if callable(gil_fn) else True,
+        },
         "nats": {"connected": nats_ok, "url": NATS_URL, "error": nats_err},
         "postgres": pg_health,
         "binaries": {

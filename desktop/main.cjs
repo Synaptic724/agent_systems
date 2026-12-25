@@ -56,7 +56,7 @@ async function ensureBackendRunning() {
     [
       "run",
       "--python",
-      "cpython-3.14.11-windows-x86_64-none",
+      "cpython-3.14.11+freethreaded-windows-x86_64-none",
       SERVER_SCRIPT,
       "--host",
       BACKEND_HOST,

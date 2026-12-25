@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.11,<3.14"
+# requires-python = ">=3.11"
 # dependencies = [
-#   "keyring>=25.0.0",
-#   "psycopg[binary]>=3.2.0",
+#   "pg8000>=1.31.0",
 # ]
 # ///
 """PostgreSQL backend for agent registry, presence board, pub/sub rooms, and DMs.
 
-Reads credentials from the OS keyring via ``creds.get_postgres_password`` and
-opens short-lived connections cleanly with explicit context managers. Never
-logs or returns passwords.
+Reads credentials from the OS vault via ``creds.get_postgres_password`` and
+opens short-lived connections cleanly with explicit context managers. Uses
+pure-Python ``pg8000`` by default (free-threaded Python 3.14t compatible,
+``GIL_ENABLED=False``) with automatic fallback to ``psycopg`` if only
+``psycopg`` is installed. Never logs or returns passwords.
 """
 
 from __future__ import annotations
@@ -19,13 +20,120 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import os
-from typing import Optional
-
-import psycopg
-from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from typing import Any, Optional
 
 import creds
+
+try:
+    import pg8000.dbapi as _pg8000_dbapi
+
+    _HAS_PG8000 = True
+except ImportError:
+    _pg8000_dbapi = None  # type: ignore[assignment]
+    _HAS_PG8000 = False
+
+if not _HAS_PG8000:
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg.types.json import Jsonb as _PsycopgJsonb
+else:
+    psycopg = None  # type: ignore[assignment]
+    dict_row = None  # type: ignore[assignment]
+    _PsycopgJsonb = None
+
+
+if _HAS_PG8000:
+
+    class Jsonb:  # type: ignore[no-redef]
+        """Driver-agnostic JSONB parameter wrapper for ``pg8000``."""
+
+        __slots__ = ("obj",)
+
+        def __init__(self, obj: Any) -> None:
+            self.obj = obj
+
+else:
+    Jsonb = _PsycopgJsonb  # type: ignore[misc,assignment]
+
+
+class _Pg8000DictCursor:
+    """Thin dict-row cursor adapter over ``pg8000.dbapi`` matching ``psycopg`` dict_row semantics."""
+
+    def __init__(self, raw_cursor: Any) -> None:
+        self._cur = raw_cursor
+
+    def __enter__(self) -> _Pg8000DictCursor:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        try:
+            self._cur.close()
+        except Exception:
+            pass
+
+    @property
+    def rowcount(self) -> int:
+        return int(self._cur.rowcount)
+
+    def execute(self, query: str, params: Any = None) -> _Pg8000DictCursor:
+        if params is None:
+            self._cur.execute(query)
+        else:
+            adapted = tuple(
+                json.dumps(p.obj, ensure_ascii=False) if isinstance(p, Jsonb) else p
+                for p in params
+            )
+            self._cur.execute(query, adapted)
+        return self
+
+    def fetchone(self) -> Optional[dict[str, object]]:
+        row = self._cur.fetchone()
+        if row is None:
+            return None
+        cols = [d[0] for d in (self._cur.description or [])]
+        return dict(zip(cols, row))
+
+    def fetchall(self) -> list[dict[str, object]]:
+        rows = self._cur.fetchall()
+        if not rows:
+            return []
+        cols = [d[0] for d in (self._cur.description or [])]
+        return [dict(zip(cols, r)) for r in rows]
+
+
+class _Pg8000CompatConn:
+    """Context-managed ``pg8000.dbapi`` connection with commit/rollback and dict cursors."""
+
+    def __init__(self, raw_conn: Any) -> None:
+        self._conn = raw_conn
+
+    def __enter__(self) -> _Pg8000CompatConn:
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        try:
+            if exc_type is None:
+                self._conn.commit()
+            else:
+                self._conn.rollback()
+        finally:
+            try:
+                self._conn.close()
+            except Exception:
+                pass
+
+    def cursor(self) -> _Pg8000DictCursor:
+        return _Pg8000DictCursor(self._conn.cursor())
+
+    def execute(self, query: str, params: Any = None) -> _Pg8000DictCursor:
+        cur = self.cursor()
+        return cur.execute(query, params)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
 
 DEFAULT_ACTIVE_MINUTES = 15
 
@@ -274,8 +382,18 @@ class PgMessageStore:
     def __init__(self, config: Optional[PgConfig] = None) -> None:
         self.config = config or PgConfig.from_env()
 
-    def _connect(self) -> psycopg.Connection[dict[str, object]]:
+    def _connect(self) -> Any:
         password = creds.get_postgres_password()
+        if _HAS_PG8000:
+            raw = _pg8000_dbapi.connect(
+                host=self.config.host,
+                port=self.config.port,
+                database=self.config.dbname,
+                user=self.config.user,
+                password=password,
+                timeout=self.config.connect_timeout,
+            )
+            return _Pg8000CompatConn(raw)
         return psycopg.connect(
             host=self.config.host,
             port=self.config.port,

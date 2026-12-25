@@ -8,6 +8,7 @@ so discovery across dozens of multi-hundred-MB sessions stays sub-second.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 from datetime import datetime, timezone
 import json
 import os
@@ -813,9 +814,12 @@ def read_session_context(runtime: str, session_id: str) -> dict[str, Any]:
 
 
 def discover_all(limit_per_runtime: int = 40) -> dict[str, Any]:
-    """Return discovered binaries and sessions across both runtimes."""
-    agy_sessions = discover_agy_sessions(limit=limit_per_runtime)
-    claude_sessions = discover_claude_sessions(limit=limit_per_runtime)
+    """Return discovered binaries and sessions across both runtimes in parallel."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as ex:
+        f_agy = ex.submit(discover_agy_sessions, limit_per_runtime)
+        f_claude = ex.submit(discover_claude_sessions, limit_per_runtime)
+        agy_sessions = f_agy.result()
+        claude_sessions = f_claude.result()
     combined = sorted(
         [*agy_sessions, *claude_sessions],
         key=lambda x: str(x.get("modified_at", "")),

@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.11,<3.14"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "nats-py>=2.9.0",
-#   "keyring>=25.0.0",
-#   "psycopg[binary]>=3.2.0",
+#   "pg8000>=1.31.0",
 # ]
 # ///
 """Multi-agent NATS JetStream + PostgreSQL CLI (private mailboxes, rooms, presence).
