@@ -1,4 +1,5 @@
 :root {
+  color-scheme: light;
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
 
@@ -37,6 +38,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   /* Dark (warm charcoal — Claude Code inspired) */
   --bg: #141413;
   --bg-elevated: #1c1b19;
@@ -103,7 +105,7 @@ textarea {
 
 /* Topbar */
 .topbar {
-  height: 52px;
+  height: 49px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -112,6 +114,54 @@ textarea {
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border);
   gap: 12px;
+}
+
+.app-shell.is-desktop .topbar {
+  -webkit-app-region: drag;
+  padding-right: 152px;
+  user-select: none;
+}
+
+.app-shell.is-desktop .topbar button,
+.app-shell.is-desktop .topbar a,
+.app-shell.is-desktop .topbar input,
+.app-shell.is-desktop .topbar select,
+.app-shell.is-desktop .topbar .mode-tabs,
+.app-shell.is-desktop .topbar .theme-switcher,
+.app-shell.is-desktop .topbar .status-pill {
+  -webkit-app-region: no-drag;
+}
+
+/* Custom Theme-Matched Scrollbars (replaces gray Windows scrollbars) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 .topbar-left,

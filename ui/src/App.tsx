@@ -162,8 +162,10 @@ export default function App() {
   const natsOk = Boolean(health?.nats?.connected);
   const pgOk = Boolean(health?.postgres?.connected);
 
+  const isDesktop = Boolean(window.agentCommandDesktop?.isDesktop);
+
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${isDesktop ? "is-desktop" : ""}`}>
       <header className="topbar">
         <div className="topbar-left">
           <div className="brand">

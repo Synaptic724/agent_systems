@@ -93,20 +93,64 @@ function stopSpawnedBackend() {
   }
 }
 
-function getWindowBg() {
-  return nativeTheme.shouldUseDarkColors ? "#141413" : "#faf9f5";
+function getWindowPalette() {
+  if (nativeTheme.shouldUseDarkColors) {
+    return {
+      bg: "#141413",
+      barBg: "#181816",
+      symbol: "#eceae4",
+    };
+  }
+  return {
+    bg: "#faf9f5",
+    barBg: "#f3f1ea",
+    symbol: "#1c1b18",
+  };
+}
+
+function applyThemeToWindow(win) {
+  if (!win || win.isDestroyed()) return;
+  const pal = getWindowPalette();
+  win.setBackgroundColor(pal.bg);
+  if (process.platform === "win32" && typeof win.setTitleBarOverlay === "function") {
+    try {
+      win.setTitleBarOverlay({
+        color: pal.barBg,
+        symbolColor: pal.symbol,
+        height: 48,
+      });
+    } catch {
+      // ignore if unsupported
+    }
+  }
+}
+
+function applyThemeToAllWindows() {
+  applyThemeToWindow(mainWindow);
+  applyThemeToWindow(hubWindow);
 }
 
 function createWindow(view, bounds) {
   const isHub = view === "messagehub";
+  const pal = getWindowPalette();
   const win = new BrowserWindow({
     width: bounds.width,
     height: bounds.height,
     minWidth: 780,
     minHeight: 540,
     title: isHub ? "MessageHub — AgentCommand" : "AgentWatch — AgentCommand",
-    backgroundColor: getWindowBg(),
+    backgroundColor: pal.bg,
     autoHideMenuBar: true,
+    ...(process.platform === "win32"
+      ? {
+          titleBarStyle: "hidden",
+          titleBarOverlay: {
+            color: pal.barBg,
+            symbolColor: pal.symbol,
+            height: 48,
+          },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
@@ -202,11 +246,13 @@ ipcMain.handle("desktop:open-messagehub", () => {
 ipcMain.handle("desktop:set-theme", (_event, mode) => {
   if (mode === "system" || mode === "dark" || mode === "light") {
     nativeTheme.themeSource = mode;
-    const bg = getWindowBg();
-    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setBackgroundColor(bg);
-    if (hubWindow && !hubWindow.isDestroyed()) hubWindow.setBackgroundColor(bg);
+    applyThemeToAllWindows();
   }
   return { ok: true, themeSource: nativeTheme.themeSource };
+});
+
+nativeTheme.on("updated", () => {
+  applyThemeToAllWindows();
 });
 
 const gotLock = app.requestSingleInstanceLock();
