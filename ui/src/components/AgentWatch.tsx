@@ -413,7 +413,22 @@ export function AgentWatch({
             streaming: true,
           });
         }
-        setTurnsBySession((prev) => ({ ...prev, [sid]: loaded }));
+        setTurnsBySession((prev) => {
+          const existing = prev[sid];
+          if (
+            silent &&
+            existing &&
+            existing.length === loaded.length &&
+            existing.length > 0 &&
+            existing[existing.length - 1].text === loaded[loaded.length - 1].text &&
+            existing[existing.length - 1].timestamp === loaded[loaded.length - 1].timestamp &&
+            Boolean(existing[existing.length - 1].streaming) ===
+              Boolean(loaded[loaded.length - 1].streaming)
+          ) {
+            return prev;
+          }
+          return { ...prev, [sid]: loaded };
+        });
       } catch (e) {
         if (!silent && retryAttempt < 2) {
           window.setTimeout(() => void loadTranscript(sid, retryAttempt + 1, false), 1200);
