@@ -14,10 +14,13 @@ import { api } from "../api";
 import { sendDesktopNotification } from "../notify";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
+import type { FocusDmPayload } from "../App";
 import type { BoundSession, HubMessage, HubOverview } from "../types";
 
 interface Props {
   refreshTick: number;
+  focusDm?: FocusDmPayload | null;
+  onFocusDmHandled?: () => void;
   onLiveEvent?: () => void;
   onRelayToSession?: (sessionId: string, prompt: string) => void;
 }
@@ -27,7 +30,13 @@ type FeedTarget =
   | { scope: "dm"; agentId: string }
   | { scope: "all" };
 
-export function MessageHub({ refreshTick, onLiveEvent, onRelayToSession }: Props) {
+export function MessageHub({
+  refreshTick,
+  focusDm,
+  onFocusDmHandled,
+  onLiveEvent,
+  onRelayToSession,
+}: Props) {
   const [overview, setOverview] = useState<HubOverview | null>(null);
   const [target, setTarget] = useState<FeedTarget>({ scope: "room", roomId: "general" });
   const [messages, setMessages] = useState<HubMessage[]>([]);
@@ -51,6 +60,14 @@ export function MessageHub({ refreshTick, onLiveEvent, onRelayToSession }: Props
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const liveReloadTimer = useRef<number | null>(null);
+  const lastFocusDmIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!focusDm || focusDm.id === lastFocusDmIdRef.current) return;
+    lastFocusDmIdRef.current = focusDm.id;
+    setTarget({ scope: "dm", agentId: focusDm.agentId });
+    onFocusDmHandled?.();
+  }, [focusDm, onFocusDmHandled]);
 
   const loadAll = useCallback(async () => {
     setError("");

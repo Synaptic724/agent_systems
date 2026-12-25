@@ -32,11 +32,9 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { requestNotificationPermission, sendDesktopNotification } from "../notify";
-import { GroupScratchpad } from "./GroupScratchpad";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type { MenuCommand, RelayPayload } from "../App";
-import { DEFAULT_CHAT_SETTINGS } from "../types";
 import type {
   AttachmentItem,
   BoundSession,
@@ -69,19 +67,6 @@ function formatTurnStats(stats?: TurnStats): string {
     parts.push(`$${stats.cost_usd.toFixed(stats.cost_usd < 0.01 ? 4 : 2)}`);
   }
   return parts.join(" · ");
-}
-
-function loadInitialChatSettings(): ChatSettings {
-  try {
-    const raw = window.localStorage.getItem("agentcommand.chat_settings");
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      return { ...DEFAULT_CHAT_SETTINGS, ...parsed };
-    }
-  } catch {
-    // ignore
-  }
-  return { ...DEFAULT_CHAT_SETTINGS };
 }
 
 function formatRelativeAge(ts?: string, nowMs = Date.now()): string {
@@ -123,18 +108,26 @@ const GROUP_COLORS = ["#d97757", "#4f86f7", "#38a169", "#b7791f", "#9b6dff", "#d
 
 interface Props {
   refreshTick: number;
+  chatSettings: ChatSettings;
+  onChatSettingsChange: (patch: Partial<ChatSettings>) => void;
   pendingRelay?: RelayPayload | null;
   onRelayHandled?: () => void;
   menuCommand?: MenuCommand | null;
   onMenuCommandHandled?: () => void;
+  onActiveGroupChange?: (groupId: string) => void;
+  onOpenGroupNotes?: () => void;
 }
 
 export function AgentWatch({
   refreshTick,
+  chatSettings,
+  onChatSettingsChange,
   pendingRelay,
   onRelayHandled,
   menuCommand,
   onMenuCommandHandled,
+  onActiveGroupChange,
+  onOpenGroupNotes,
 }: Props) {
   const [groups, setGroups] = useState<UiGroup[]>([]);
   const [sessions, setSessions] = useState<BoundSession[]>([]);
@@ -175,8 +168,7 @@ export function AgentWatch({
   const [editEffort, setEditEffort] = useState("");
   const [editSaving, setEditSaving] = useState(false);
 
-  // Chat display options (persisted in localStorage + Postgres agent_command.preferences)
-  const [chatSettings, setChatSettings] = useState<ChatSettings>(loadInitialChatSettings);
+  // Chat display options (controlled from App so SettingsModal and Chat Options popover stay in sync)
   const [showChatOptions, setShowChatOptions] = useState(false);
   const [showAllOverride, setShowAllOverride] = useState(false);
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
@@ -188,9 +180,8 @@ export function AgentWatch({
   const chatSettingsRef = useRef<ChatSettings>(chatSettings);
   const sessionsRef = useRef<BoundSession[]>(sessions);
 
-  // Split View (2-Up), Group Scratchpad, In-Chat Search, Pinned Messages, Drag-and-Drop
+  // Split View (2-Up), In-Chat Search, Pinned Messages, Drag-and-Drop
   const [splitSessionId, setSplitSessionId] = useState<string>("");
-  const [showScratchpad, setShowScratchpad] = useState(false);
   const [showSearch, setShowSearch] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -223,19 +214,6 @@ export function AgentWatch({
     return () => window.removeEventListener("keydown", onKey);
   }, [selectedId, showSearch]);
 
-  // Hydrate chat_settings from Postgres on mount
-  useEffect(() => {
-    api
-      .getPreferences()
-      .then((res) => {
-        const saved = res.preferences?.chat_settings;
-        if (saved && typeof saved === "object") {
-          setChatSettings((prev) => ({ ...prev, ...(saved as Partial<ChatSettings>) }));
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   // Refresh age ticker every 30s so relative times & age filters stay accurate
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 30000);
@@ -254,17 +232,20 @@ export function AgentWatch({
     return () => document.removeEventListener("mousedown", onDocClick);
   }, [showChatOptions]);
 
-  const updateChatSettings = useCallback((patch: Partial<ChatSettings>) => {
-    setChatSettings((prev) => {
-      const next = { ...prev, ...patch };
-      window.localStorage.setItem("agentcommand.chat_settings", JSON.stringify(next));
-      api.setChatSettingsPreference(next).catch(() => {});
-      return next;
-    });
-    if (patch.collapseEnabled || patch.hideEnabled || patch.collapseOlderMinutes !== undefined || patch.hideOlderMinutes !== undefined) {
-      setShowAllOverride(false);
-    }
-  }, []);
+  const updateChatSettings = useCallback(
+    (patch: Partial<ChatSettings>) => {
+      onChatSettingsChange(patch);
+      if (
+        patch.collapseEnabled ||
+        patch.hideEnabled ||
+        patch.collapseOlderMinutes !== undefined ||
+        patch.hideOlderMinutes !== undefined
+      ) {
+        setShowAllOverride(false);
+      }
+    },
+    [onChatSettingsChange]
+  );
 
   const [showBindModal, setShowBindModal] = useState(false);
   const [bindTab, setBindTab] = useState<"discover" | "manual">("discover");
@@ -339,10 +320,10 @@ export function AgentWatch({
     [sessions, splitSessionId, selectedId]
   );
 
-  const activeGroup = useMemo(() => {
+  useEffect(() => {
     const gid = selectedSession?.group_id || "default";
-    return groups.find((g) => g.group_id === gid) || groups[0] || null;
-  }, [groups, selectedSession]);
+    onActiveGroupChange?.(gid);
+  }, [selectedSession, onActiveGroupChange]);
 
   const loadPins = useCallback(async (sid: string) => {
     if (!sid) return;
@@ -861,7 +842,7 @@ export function AgentWatch({
     }
   }, [pendingRelay, onRelayHandled, runTurnForSession]);
 
-  // Handle top menu bar commands (File -> Bind / New Group, View -> Search / Split / Scratchpad)
+  // Handle top menu bar commands (File -> Bind / New Group, View -> Search / Split / Focus Session)
   const lastMenuCmdIdRef = useRef<number>(0);
   useEffect(() => {
     if (!menuCommand || menuCommand.id === lastMenuCmdIdRef.current) return;
@@ -874,8 +855,8 @@ export function AgentWatch({
     } else if (menuCommand.type === "search") {
       setShowSearch(true);
       window.setTimeout(() => searchInputRef.current?.focus(), 30);
-    } else if (menuCommand.type === "toggle-scratchpad") {
-      setShowScratchpad((v) => !v);
+    } else if (menuCommand.type === "focus-session" && menuCommand.sessionId) {
+      setSelectedId(menuCommand.sessionId);
     } else if (menuCommand.type === "toggle-split") {
       setSplitSessionId((prev) => {
         if (prev) return "";
@@ -1471,9 +1452,9 @@ export function AgentWatch({
                   <Columns2 size={13} />
                 </button>
                 <button
-                  className={`btn btn-sm ${showScratchpad ? "btn-primary" : ""}`}
-                  onClick={() => setShowScratchpad((v) => !v)}
-                  title="Toggle shared Group Scratchpad (synced with agents via MCP)"
+                  className="btn btn-sm"
+                  onClick={() => onOpenGroupNotes?.()}
+                  title="Open shared Group Notes in the right sidebar"
                 >
                   <NotebookPen size={13} />
                 </button>
@@ -2317,15 +2298,6 @@ export function AgentWatch({
             );
           })()}
         </div>
-
-        {/* Shared Group Scratchpad Drawer */}
-        {showScratchpad && activeGroup && (
-          <GroupScratchpad
-            group={activeGroup}
-            refreshTick={refreshTick}
-            onClose={() => setShowScratchpad(false)}
-          />
-        )}
       </div>
 
       {/* New Group Modal */}

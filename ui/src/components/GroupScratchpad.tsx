@@ -7,10 +7,11 @@ import type { GroupNotes, UiGroup } from "../types";
 interface Props {
   group: UiGroup;
   refreshTick: number;
+  embedded?: boolean;
   onClose: () => void;
 }
 
-export function GroupScratchpad({ group, refreshTick, onClose }: Props) {
+export function GroupScratchpad({ group, refreshTick, embedded = false, onClose }: Props) {
   const [notes, setNotes] = useState<GroupNotes | null>(null);
   const [draft, setDraft] = useState("");
   const [mode, setMode] = useState<"edit" | "preview">("edit");
@@ -50,7 +51,7 @@ export function GroupScratchpad({ group, refreshTick, onClose }: Props) {
   };
 
   return (
-    <aside className="scratchpad-drawer">
+    <aside className={embedded ? "scratchpad-embedded" : "scratchpad-drawer"}>
       <div className="scratchpad-header">
         <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
           <NotebookPen size={14} style={{ color: "var(--accent)", flexShrink: 0 }} />
@@ -73,9 +74,11 @@ export function GroupScratchpad({ group, refreshTick, onClose }: Props) {
           >
             <RefreshCw size={13} />
           </button>
-          <button className="btn btn-sm btn-ghost btn-icon" onClick={onClose} title="Close scratchpad">
-            <X size={14} />
-          </button>
+          {!embedded && (
+            <button className="btn btn-sm btn-ghost btn-icon" onClick={onClose} title="Close scratchpad">
+              <X size={14} />
+            </button>
+          )}
         </div>
       </div>
 
