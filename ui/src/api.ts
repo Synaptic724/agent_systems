@@ -143,6 +143,23 @@ export const api = {
       method: "POST",
     }),
 
+  claudeAuthLogout: () =>
+    jsonFetch<{ ok: boolean; message?: string; error?: string }>("/api/providers/claude/logout", {
+      method: "POST",
+    }),
+
+  agyAuthLogin: () =>
+    jsonFetch<{ ok: boolean; launched?: boolean; message?: string }>(
+      "/api/providers/antigravity/login",
+      { method: "POST" }
+    ),
+
+  agyAuthLogout: () =>
+    jsonFetch<{ ok: boolean; message?: string; error?: string }>(
+      "/api/providers/antigravity/logout",
+      { method: "POST" }
+    ),
+
   listMacros: (category = "") =>
     jsonFetch<{ ok: boolean; count: number; macros: MacroRecord[] }>(
       `/api/macros${category ? `?category=${encodeURIComponent(category)}` : ""}`

@@ -1025,6 +1025,62 @@ def probe_claude_live_quota() -> dict[str, Any]:
     }
 
 
+def invalidate_provider_caches() -> None:
+    """Clear in-memory provider overview and quota caches (e.g. after sign-in/out)."""
+    _agy_quota_cache["ts"] = 0.0
+    _agy_quota_cache["data"] = None
+    _overview_cache["ts"] = 0.0
+    _overview_cache["data"] = None
+
+
+def get_agy_auth_status() -> dict[str, Any]:
+    """Check official Antigravity CLI sign-in state via ``agy login --status``."""
+    exe = discover_sessions.find_agy_exe()
+    if not exe:
+        return {"installed": False, "loggedIn": False, "summary": "", "email": ""}
+    proc = _safe_run([exe, "login", "--status"], timeout=6.0)
+    if proc is None:
+        return {"installed": True, "loggedIn": False, "summary": "Status check timed out", "email": ""}
+    text = (proc.stdout or proc.stderr or "").strip()
+    logged_in = proc.returncode == 0
+    email = ""
+    if "Signed in as " in text:
+        after = text.split("Signed in as ", 1)[1].strip()
+        email = after.split(" ", 1)[0].strip()
+    return {
+        "installed": True,
+        "loggedIn": logged_in,
+        "summary": text or ("Signed in" if logged_in else "Not signed in"),
+        "email": email,
+    }
+
+
+def logout_agy() -> dict[str, Any]:
+    """Sign out of Antigravity CLI via ``agy logout`` and invalidate caches."""
+    exe = discover_sessions.find_agy_exe()
+    if not exe:
+        return {"ok": False, "error": "agy.exe not found"}
+    proc = _safe_run([exe, "logout"], timeout=10.0)
+    invalidate_provider_caches()
+    if proc is None:
+        return {"ok": False, "error": "agy logout timed out"}
+    out = (proc.stdout or proc.stderr or "").strip()
+    return {"ok": proc.returncode == 0, "message": out or "Signed out of Antigravity CLI."}
+
+
+def logout_claude() -> dict[str, Any]:
+    """Sign out of Claude Code CLI via ``claude auth logout`` and invalidate caches."""
+    exe = discover_sessions.find_claude_exe()
+    if not exe:
+        return {"ok": False, "error": "claude.exe not found"}
+    proc = _safe_run([exe, "auth", "logout"], timeout=10.0)
+    invalidate_provider_caches()
+    if proc is None:
+        return {"ok": False, "error": "claude auth logout timed out"}
+    out = (proc.stdout or proc.stderr or "").strip()
+    return {"ok": proc.returncode == 0, "message": out or "Signed out of Claude Code CLI."}
+
+
 def get_claude_account_status() -> dict[str, Any]:
     """Return safe account/plan status from ``claude auth status`` and CLI version."""
     exe = discover_sessions.find_claude_exe()
@@ -1142,8 +1198,9 @@ def get_provider_overview(
         )
         return ver, srv, mcps
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=7) as ex:
         f_agy_meta = ex.submit(_get_agy_meta)
+        f_agy_auth = ex.submit(get_agy_auth_status)
         f_agy_quota = ex.submit(get_agy_quota, force_refresh)
         f_agy_local = ex.submit(get_agy_local_usage)
         f_claude_acct = ex.submit(get_claude_account_status)
@@ -1152,6 +1209,7 @@ def get_provider_overview(
         f_codex = ex.submit(get_codex_status)
 
         agy_version, agy_server_status, agy_mcps = f_agy_meta.result()
+        agy_auth = f_agy_auth.result()
         agy_quota = f_agy_quota.result()
         agy_local = f_agy_local.result()
         claude_account = f_claude_acct.result()
@@ -1187,6 +1245,7 @@ def get_provider_overview(
             "exe": agy_exe,
             "version": agy_version,
             "server_status": agy_server_status,
+            "account": agy_auth,
             "settings_path": str(AGY_SETTINGS_PATH),
             "settings": {k: agy_settings.get(k) for k in AGY_EDITABLE_KEYS if k in agy_settings},
             "mcp_servers": agy_mcps,

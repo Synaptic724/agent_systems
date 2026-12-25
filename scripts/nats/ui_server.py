@@ -501,6 +501,7 @@ async def api_claude_auth_login() -> dict[str, Any]:
     exe = discover_sessions.find_claude_exe()
     if not exe:
         raise HTTPException(status_code=404, detail="claude.exe not found on this machine.")
+    provider_intel.invalidate_provider_caches()
     if os.name == "nt":
         subprocess.Popen(
             ["powershell.exe", "-NoExit", "-Command", f'& "{exe}" auth login'],
@@ -512,6 +513,35 @@ async def api_claude_auth_login() -> dict[str, Any]:
             "message": "Opened a PowerShell window running `claude auth login`. Complete sign-in in your browser, then click Recheck.",
         }
     raise HTTPException(status_code=501, detail="Interactive login launcher is Windows-only; run `claude auth login` in terminal.")
+
+
+@app.post("/api/providers/claude/logout")
+async def api_claude_auth_logout() -> dict[str, Any]:
+    return await asyncio.to_thread(provider_intel.logout_claude)
+
+
+@app.post("/api/providers/antigravity/login")
+async def api_agy_auth_login() -> dict[str, Any]:
+    exe = discover_sessions.find_agy_exe()
+    if not exe:
+        raise HTTPException(status_code=404, detail="agy.exe not found on this machine.")
+    provider_intel.invalidate_provider_caches()
+    if os.name == "nt":
+        subprocess.Popen(
+            ["powershell.exe", "-NoExit", "-Command", f'& "{exe}" login'],
+            creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
+        )
+        return {
+            "ok": True,
+            "launched": True,
+            "message": "Opened a PowerShell window running `agy login`. Complete sign-in in your browser, then click Recheck.",
+        }
+    raise HTTPException(status_code=501, detail="Interactive login launcher is Windows-only; run `agy login` in terminal.")
+
+
+@app.post("/api/providers/antigravity/logout")
+async def api_agy_auth_logout() -> dict[str, Any]:
+    return await asyncio.to_thread(provider_intel.logout_agy)
 
 
 # --- AgentWatch: Groups ---

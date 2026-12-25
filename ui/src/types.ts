@@ -423,6 +423,12 @@ export interface ProviderOverview {
     exe: string | null;
     version: string;
     server_status: string;
+    account?: {
+      installed: boolean;
+      loggedIn: boolean;
+      summary: string;
+      email: string;
+    };
     settings_path: string;
     settings: {
       model?: string;

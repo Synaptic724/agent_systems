@@ -9,6 +9,7 @@ import {
   Flame,
   Gauge,
   KeyRound,
+  LogOut,
   Plus,
   Radio,
   RefreshCw,
@@ -97,6 +98,9 @@ export function ProviderSettingsModal({
   const [probingClaude, setProbingClaude] = useState(false);
   const [togglingHook, setTogglingHook] = useState(false);
   const [claudeLoginMsg, setClaudeLoginMsg] = useState("");
+  const [agyLoginMsg, setAgyLoginMsg] = useState("");
+  const [confirmLogout, setConfirmLogout] = useState<"none" | "claude" | "agy">("none");
+  const [loggingOut, setLoggingOut] = useState(false);
 
   // Editable Headless / Local Server endpoints (OpenCode & Unsloth)
   const [opencodeUrl, setOpencodeUrl] = useState("http://127.0.0.1:4096");
@@ -205,11 +209,66 @@ export function ProviderSettingsModal({
   };
 
   const handleClaudeLogin = async () => {
+    setConfirmLogout("none");
     try {
       const res = await api.claudeAuthLogin();
-      setClaudeLoginMsg(res.message || "Opened PowerShell to run `claude auth login`.");
+      setClaudeLoginMsg(
+        res.message || "Opened PowerShell to run `claude auth login`. Complete sign-in, then click Recheck."
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleClaudeLogout = async () => {
+    setLoggingOut(true);
+    setError("");
+    try {
+      const res = await api.claudeAuthLogout();
+      setConfirmLogout("none");
+      if (!res.ok && res.error) {
+        setError(res.error);
+      } else {
+        setClaudeLoginMsg("");
+        showNotice(res.message || "Signed out of Claude Code CLI.");
+      }
+      await loadOverview(true, false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+
+  const handleAgyLogin = async () => {
+    setConfirmLogout("none");
+    try {
+      const res = await api.agyAuthLogin();
+      setAgyLoginMsg(
+        res.message || "Opened PowerShell to run `agy login`. Complete sign-in, then click Recheck."
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleAgyLogout = async () => {
+    setLoggingOut(true);
+    setError("");
+    try {
+      const res = await api.agyAuthLogout();
+      setConfirmLogout("none");
+      if (!res.ok && res.error) {
+        setError(res.error);
+      } else {
+        setAgyLoginMsg("");
+        showNotice(res.message || "Signed out of Antigravity CLI.");
+      }
+      await loadOverview(true, false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setLoggingOut(false);
     }
   };
 
@@ -465,6 +524,25 @@ export function ProviderSettingsModal({
 
                 {subTab === "usage" ? (
                   <>
+                    {agy.account && !agy.account.loggedIn && (
+                      <div className="auth-banner" style={{ margin: 0, maxWidth: "none" }}>
+                        <span>
+                          {agyLoginMsg ||
+                            "Not signed in to Antigravity CLI yet. Sign in to load live quotas, models, and turns."}
+                        </span>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button className="btn btn-sm btn-primary" onClick={() => void handleAgyLogin()}>
+                            <KeyRound size={12} />
+                            Sign In to Antigravity
+                          </button>
+                          <button className="btn btn-sm" onClick={() => void loadOverview(true, false)}>
+                            <RefreshCw size={12} />
+                            Recheck
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <section className="provider-card">
                       <div className="provider-card-header">
                         <strong>Official Account Quotas (Live · agy usage)</strong>
@@ -630,17 +708,72 @@ export function ProviderSettingsModal({
                       <div className="provider-card-header">
                         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                           <Server size={14} />
-                          <strong>Runtime &amp; MCP</strong>
+                          <strong>Account &amp; Runtime</strong>
                         </div>
-                        <span
-                          className={`badge ${
-                            agy.installed ? "badge-state-running" : "badge-state-stopped"
-                          }`}
-                        >
-                          {agy.installed ? `v${agy.version || "ready"}` : "missing"}
-                        </span>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                          <span
+                            className={`badge ${
+                              agy.account?.loggedIn ?? agy.quota.available
+                                ? "badge-state-running"
+                                : "badge-state-stopped"
+                            }`}
+                          >
+                            {agy.account?.loggedIn ?? agy.quota.available ? "Signed In" : "Not Signed In"}
+                          </span>
+                          <button className="btn btn-sm btn-primary" onClick={() => void handleAgyLogin()}>
+                            <KeyRound size={12} />
+                            {agy.account?.loggedIn ? "Re-auth" : "Sign In"}
+                          </button>
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => void loadOverview(true, false)}
+                            title="Recheck Antigravity authentication status"
+                          >
+                            <RefreshCw size={12} />
+                            Recheck
+                          </button>
+                          {(agy.account?.loggedIn ?? agy.quota.available) &&
+                            (confirmLogout === "agy" ? (
+                              <>
+                                <button
+                                  className="btn btn-sm btn-stop"
+                                  disabled={loggingOut}
+                                  onClick={() => void handleAgyLogout()}
+                                >
+                                  <LogOut size={12} />
+                                  {loggingOut ? "Signing out..." : "Confirm Sign Out"}
+                                </button>
+                                <button
+                                  className="btn btn-sm btn-ghost"
+                                  onClick={() => setConfirmLogout("none")}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                className="btn btn-sm btn-ghost hdr-btn-danger"
+                                onClick={() => setConfirmLogout("agy")}
+                                title="Sign out of Antigravity CLI"
+                              >
+                                <LogOut size={12} />
+                                Sign Out
+                              </button>
+                            ))}
+                        </div>
                       </div>
+                      {agyLoginMsg && <div className="provider-notice">{agyLoginMsg}</div>}
                       <div className="ctx-meta-list">
+                        <div className="ctx-meta-row">
+                          <span className="ctx-meta-k">Account</span>
+                          <span className="ctx-meta-v" title={agy.account?.summary || ""}>
+                            {agy.account?.summary || (agy.quota.available ? "Signed in" : "Not signed in")}
+                          </span>
+                        </div>
+                        <div className="ctx-meta-row">
+                          <span className="ctx-meta-k">CLI Version</span>
+                          <span className="ctx-meta-v">{agy.version ? `v${agy.version}` : "missing"}</span>
+                        </div>
                         <div className="ctx-meta-row">
                           <span className="ctx-meta-k">Executable</span>
                           <span className="ctx-meta-v" title={agy.exe || ""}>
@@ -882,6 +1015,31 @@ export function ProviderSettingsModal({
 
                 {subTab === "usage" ? (
                   <>
+                    {!claude.account.loggedIn && (
+                      <div className="auth-banner" style={{ margin: 0, maxWidth: "none" }}>
+                        <span>
+                          {claudeLoginMsg ||
+                            "Not signed in to Claude Code CLI yet. Sign in to run Claude turns and check live quotas."}
+                        </span>
+                        <div style={{ display: "flex", gap: 6 }}>
+                          <button
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void handleClaudeLogin()}
+                          >
+                            <KeyRound size={12} />
+                            Sign In to Claude
+                          </button>
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => void loadOverview(true, false)}
+                          >
+                            <RefreshCw size={12} />
+                            Recheck
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <section className="provider-card">
                       <div className="provider-card-header">
                         <strong>Anthropic Live Quota</strong>
@@ -1167,7 +1325,7 @@ export function ProviderSettingsModal({
                           <Terminal size={14} />
                           <strong>Account &amp; Runtime</strong>
                         </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                           <span
                             className={`badge ${
                               claude.account.loggedIn ? "badge-state-running" : "badge-state-stopped"
@@ -1175,10 +1333,49 @@ export function ProviderSettingsModal({
                           >
                             {claude.account.loggedIn ? "Signed In" : "Not Logged In"}
                           </span>
-                          <button className="btn btn-sm" onClick={() => void handleClaudeLogin()}>
+                          <button
+                            className="btn btn-sm btn-primary"
+                            onClick={() => void handleClaudeLogin()}
+                          >
                             <KeyRound size={12} />
-                            {claude.account.loggedIn ? "Re-auth CLI" : "Login CLI"}
+                            {claude.account.loggedIn ? "Re-auth CLI" : "Sign In"}
                           </button>
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => void loadOverview(true, false)}
+                            title="Recheck Claude Code authentication status"
+                          >
+                            <RefreshCw size={12} />
+                            Recheck
+                          </button>
+                          {claude.account.loggedIn &&
+                            (confirmLogout === "claude" ? (
+                              <>
+                                <button
+                                  className="btn btn-sm btn-stop"
+                                  disabled={loggingOut}
+                                  onClick={() => void handleClaudeLogout()}
+                                >
+                                  <LogOut size={12} />
+                                  {loggingOut ? "Signing out..." : "Confirm Sign Out"}
+                                </button>
+                                <button
+                                  className="btn btn-sm btn-ghost"
+                                  onClick={() => setConfirmLogout("none")}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                className="btn btn-sm btn-ghost hdr-btn-danger"
+                                onClick={() => setConfirmLogout("claude")}
+                                title="Sign out of Claude Code CLI"
+                              >
+                                <LogOut size={12} />
+                                Sign Out
+                              </button>
+                            ))}
                         </div>
                       </div>
                       {claudeLoginMsg && <div className="provider-notice">{claudeLoginMsg}</div>}
