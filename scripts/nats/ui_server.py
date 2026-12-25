@@ -191,6 +191,11 @@ class StatusLineHookToggle(BaseModel):
     enabled: bool = True
 
 
+class ProviderEndpointsPatch(BaseModel):
+    opencode_url: Optional[str] = None
+    unsloth_url: Optional[str] = None
+
+
 class PreferenceUpdate(BaseModel):
     value: Any
 
@@ -275,7 +280,28 @@ async def api_list_models(refresh: bool = False) -> dict[str, Any]:
 
 @app.get("/api/providers/overview")
 async def api_provider_overview(refresh: bool = False) -> dict[str, Any]:
-    return await asyncio.to_thread(provider_intel.get_provider_overview, refresh)
+    prefs = await asyncio.to_thread(store.get_preferences)
+    ep = prefs.get("provider_endpoints") if isinstance(prefs.get("provider_endpoints"), dict) else {}
+    opencode_url = str(ep.get("opencode_url") or "http://127.0.0.1:4096")
+    unsloth_url = str(ep.get("unsloth_url") or "http://127.0.0.1:8888")
+    return await asyncio.to_thread(
+        provider_intel.get_provider_overview,
+        refresh,
+        opencode_url=opencode_url,
+        unsloth_url=unsloth_url,
+    )
+
+
+@app.patch("/api/providers/endpoints")
+async def api_patch_provider_endpoints(req: ProviderEndpointsPatch) -> dict[str, Any]:
+    prefs = await asyncio.to_thread(store.get_preferences)
+    cur = dict(prefs.get("provider_endpoints") or {}) if isinstance(prefs.get("provider_endpoints"), dict) else {}
+    if req.opencode_url is not None:
+        cur["opencode_url"] = req.opencode_url.strip() or "http://127.0.0.1:4096"
+    if req.unsloth_url is not None:
+        cur["unsloth_url"] = req.unsloth_url.strip() or "http://127.0.0.1:8888"
+    await asyncio.to_thread(store.set_preference, "provider_endpoints", cur)
+    return {"ok": True, "endpoints": cur}
 
 
 @app.patch("/api/providers/antigravity/settings")

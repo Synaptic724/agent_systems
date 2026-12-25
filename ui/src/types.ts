@@ -463,4 +463,35 @@ export interface ProviderOverview {
     scan_error: string;
     official_usage_url: string;
   };
+  opencode?: {
+    installed: boolean;
+    exe: string | null;
+    version: string;
+    config_dir: string;
+    config_exists: boolean;
+    server_url: string;
+    server_online: boolean;
+    server_status_code: number;
+    server_error: string;
+    start_command: string;
+  };
+  unsloth?: {
+    installed: boolean;
+    exe: string | null;
+    version: string;
+    home_dir: string;
+    engines: string[];
+    server_url: string;
+    server_online: boolean;
+    loaded_models: string[];
+    start_command: string;
+  };
+  codex?: {
+    placeholder: boolean;
+    installed: boolean;
+    exe: string | null;
+    version: string;
+    home_dir: string;
+    home_exists: boolean;
+  };
 }

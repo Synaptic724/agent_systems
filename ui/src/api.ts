@@ -81,6 +81,15 @@ export const api = {
       }
     ),
 
+  patchProviderEndpoints: (payload: { opencode_url?: string; unsloth_url?: string }) =>
+    jsonFetch<{ ok: boolean; endpoints: { opencode_url?: string; unsloth_url?: string } }>(
+      "/api/providers/endpoints",
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+
   getSessionContext: (sessionId: string) =>
     jsonFetch<{ ok: boolean; context: SessionContextInfo }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/context`

@@ -17,6 +17,8 @@ import subprocess
 import threading
 import time
 from typing import Any, Optional
+import urllib.error
+import urllib.request
 
 import discover_sessions
 
@@ -34,6 +36,154 @@ CLAUDE_RATE_LIMITS_PATH = (
     / "claude_rate_limits.json"
 )
 CLAUDE_STATUSLINE_SCRIPT = Path(__file__).resolve().parent / "claude_statusline_hook.py"
+OPENCODE_CONFIG_DIR = Path.home() / ".config" / "opencode"
+UNSLOTH_HOME_DIR = Path.home() / ".unsloth"
+CODEX_HOME_DIR = Path.home() / ".codex"
+
+
+def _probe_loopback_http(url: str, timeout: float = 2.0) -> dict[str, Any]:
+    """Perform a safe loopback-only HTTP GET health probe (never follows external hosts)."""
+    clean = url.strip()
+    if not clean.startswith(("http://127.0.0.1", "http://localhost")):
+        return {"reachable": False, "status_code": 0, "error": "Only loopback URLs (127.0.0.1 / localhost) are probed."}
+    try:
+        req = urllib.request.Request(clean, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(32768).decode("utf-8", errors="replace")
+            parsed: Any = None
+            try:
+                parsed = json.loads(raw)
+            except json.JSONDecodeError:
+                parsed = raw[:300]
+            return {"reachable": True, "status_code": int(resp.status), "data": parsed, "error": ""}
+    except urllib.error.HTTPError as exc:
+        return {"reachable": True, "status_code": int(exc.code), "data": None, "error": f"HTTP {exc.code}"}
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        return {"reachable": False, "status_code": 0, "data": None, "error": str(exc)}
+
+
+def _find_opencode_exe() -> Optional[str]:
+    """Locate ``opencode`` CLI executable without inspecting credentials."""
+    import shutil
+
+    found = shutil.which("opencode")
+    if found:
+        return found
+    for cand in (
+        Path.home() / ".opencode" / "bin" / "opencode.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "opencode" / "opencode.exe",
+    ):
+        if cand.is_file():
+            return str(cand)
+    return None
+
+
+def _find_unsloth_exe() -> Optional[str]:
+    """Locate ``unsloth`` Studio CLI executable."""
+    import shutil
+
+    found = shutil.which("unsloth")
+    if found:
+        return found
+    cand = UNSLOTH_HOME_DIR / "studio" / "bin" / "unsloth.exe"
+    return str(cand) if cand.is_file() else None
+
+
+def _find_codex_exe() -> Optional[str]:
+    """Locate ``codex`` CLI executable if installed on PATH."""
+    import shutil
+
+    return shutil.which("codex")
+
+
+def get_opencode_status(server_url: str = "http://127.0.0.1:4096") -> dict[str, Any]:
+    """Inspect OpenCode binary, config presence, and optional headless server health.
+
+    Never reads ``service.json`` or any credential/auth files.
+    """
+    exe = _find_opencode_exe()
+    version = ""
+    if exe:
+        proc = _safe_run([exe, "--version"], timeout=5.0)
+        if proc and proc.returncode == 0:
+            version = proc.stdout.strip()
+
+    base = server_url.rstrip("/") or "http://127.0.0.1:4096"
+    probe = _probe_loopback_http(f"{base}/global/health", timeout=1.5)
+    if not probe["reachable"]:
+        probe = _probe_loopback_http(f"{base}/session", timeout=1.5)
+
+    return {
+        "installed": bool(exe),
+        "exe": exe,
+        "version": version,
+        "config_dir": str(OPENCODE_CONFIG_DIR),
+        "config_exists": (OPENCODE_CONFIG_DIR / "opencode.json").is_file(),
+        "server_url": base,
+        "server_online": bool(probe["reachable"]),
+        "server_status_code": probe["status_code"],
+        "server_error": "" if probe["reachable"] else "Headless server not running on configured port",
+        "start_command": f"opencode serve --hostname 127.0.0.1 --port {base.rsplit(':', 1)[-1] if ':' in base else '4096'}",
+    }
+
+
+def get_unsloth_status(server_url: str = "http://127.0.0.1:8888") -> dict[str, Any]:
+    """Inspect Unsloth Studio CLI, local inference runtimes, and live Studio API models."""
+    exe = _find_unsloth_exe()
+    version = ""
+    if exe:
+        proc = _safe_run([exe, "--version"], timeout=6.0)
+        if proc and proc.returncode == 0:
+            version = proc.stdout.strip()
+
+    engines = [
+        name
+        for name in ("llama.cpp", "whisper.cpp", "audio.cpp")
+        if (UNSLOTH_HOME_DIR / name).exists()
+    ]
+
+    base = server_url.rstrip("/") or "http://127.0.0.1:8888"
+    models_probe = _probe_loopback_http(f"{base}/v1/models", timeout=1.5)
+    online = bool(models_probe["reachable"])
+    loaded_models: list[str] = []
+    if online and isinstance(models_probe.get("data"), dict):
+        for item in models_probe["data"].get("data") or []:
+            if isinstance(item, dict) and item.get("id"):
+                loaded_models.append(str(item["id"]))
+    if not online:
+        health_probe = _probe_loopback_http(f"{base}/health", timeout=1.5)
+        online = bool(health_probe["reachable"])
+
+    port_str = base.rsplit(":", 1)[-1] if ":" in base else "8888"
+    return {
+        "installed": bool(exe),
+        "exe": exe,
+        "version": version,
+        "home_dir": str(UNSLOTH_HOME_DIR),
+        "engines": engines,
+        "server_url": base,
+        "server_online": online,
+        "loaded_models": loaded_models,
+        "start_command": f"unsloth studio run --host 127.0.0.1 --port {port_str} --api-only",
+    }
+
+
+def get_codex_status() -> dict[str, Any]:
+    """Return lightweight placeholder status for Codex without reading auth files."""
+    exe = _find_codex_exe()
+    version = ""
+    if exe:
+        proc = _safe_run([exe, "--version"], timeout=5.0)
+        if proc and proc.returncode == 0:
+            version = proc.stdout.strip()
+    return {
+        "placeholder": True,
+        "installed": bool(exe),
+        "exe": exe,
+        "version": version,
+        "home_dir": str(CODEX_HOME_DIR),
+        "home_exists": CODEX_HOME_DIR.exists(),
+    }
 
 # Protected keys in settings files that are safely editable from Provider Settings
 AGY_EDITABLE_KEYS = (
@@ -873,7 +1023,12 @@ def _parse_agy_mcp_list(raw: str) -> list[dict[str, str]]:
     return out
 
 
-def get_provider_overview(force_refresh: bool = False) -> dict[str, Any]:
+def get_provider_overview(
+    force_refresh: bool = False,
+    *,
+    opencode_url: str = "http://127.0.0.1:4096",
+    unsloth_url: str = "http://127.0.0.1:8888",
+) -> dict[str, Any]:
     """Return unified Usage, Account, Runtime, and Settings snapshot for both providers."""
     # Trigger non-blocking incremental Claude scan (returns cached immediately if warm)
     _trigger_claude_scan_background(force=force_refresh)
@@ -952,6 +1107,9 @@ def get_provider_overview(force_refresh: bool = False) -> dict[str, Any]:
             "scan_error": claude_scan_err,
             "official_usage_url": "https://claude.ai/settings/usage",
         },
+        "opencode": get_opencode_status(server_url=opencode_url),
+        "unsloth": get_unsloth_status(server_url=unsloth_url),
+        "codex": get_codex_status(),
     }
 
 
