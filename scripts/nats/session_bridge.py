@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Optional
 import uuid
 
 import discover_sessions
+import provider_intel
 
 
 @dataclass
@@ -77,6 +78,8 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
                         continue
                     if block.get("type") == "tool_use" and block.get("name"):
                         events.append({"type": "tool", "name": str(block["name"]), "status": "call"})
+        elif otype == "rate_limit_event":
+            events.append({"type": "rate_limit", "payload": obj})
         elif otype == "result":
             res_text = obj.get("result")
             text_str = res_text if isinstance(res_text, str) else ""
@@ -411,6 +414,13 @@ class SessionBridge:
                                 if self._active.get(old_sid) is run:
                                     del self._active[old_sid]
                                 self._active[new_sid] = run
+                    if ev.get("type") == "rate_limit" and isinstance(ev.get("payload"), dict):
+                        await asyncio.to_thread(
+                            provider_intel.record_claude_rate_limit_event,
+                            ev["payload"],
+                            "agentwatch_turn",
+                        )
+                        continue
                     if ev.get("type") == "error":
                         emitted_error = True
                     elif ev.get("type") == "delta" and ev.get("text"):

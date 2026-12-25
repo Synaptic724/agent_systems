@@ -3,6 +3,7 @@ import type {
   BoundSession,
   ChatSettings,
   ClaudeAuthStatus,
+  ClaudeLiveQuota,
   DiscoveredSession,
   GroupNotes,
   HealthResponse,
@@ -58,6 +59,25 @@ export const api = {
       {
         method: "PATCH",
         body: JSON.stringify({ settings }),
+      }
+    ),
+
+  probeClaudeLiveQuota: () =>
+    jsonFetch<{
+      ok: boolean;
+      captured_events: number;
+      error?: string;
+      live_quota: ClaudeLiveQuota;
+    }>("/api/providers/claude/probe-quota", {
+      method: "POST",
+    }),
+
+  toggleClaudeStatuslineHook: (enabled: boolean) =>
+    jsonFetch<{ ok: boolean; enabled: boolean; script: string }>(
+      "/api/providers/claude/statusline-hook",
+      {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
       }
     ),
 

@@ -28,6 +28,12 @@ USAGE_CACHE_PATH = (
     / "agent-bus"
     / "provider_usage_cache.json"
 )
+CLAUDE_RATE_LIMITS_PATH = (
+    Path(os.environ.get("LOCALAPPDATA", str(Path.home())))
+    / "agent-bus"
+    / "claude_rate_limits.json"
+)
+CLAUDE_STATUSLINE_SCRIPT = Path(__file__).resolve().parent / "claude_statusline_hook.py"
 
 # Protected keys in settings files that are safely editable from Provider Settings
 AGY_EDITABLE_KEYS = (
@@ -568,6 +574,252 @@ def _trigger_claude_scan_background(force: bool = False) -> None:
     threading.Thread(target=_worker, name="claude-usage-scan", daemon=True).start()
 
 
+def _format_epoch_utc(epoch_sec: Any) -> str:
+    """Convert Unix epoch seconds to ISO-8601 UTC string."""
+    if not isinstance(epoch_sec, (int, float)) or epoch_sec <= 0:
+        return ""
+    try:
+        return datetime.fromtimestamp(float(epoch_sec), tz=timezone.utc).isoformat()
+    except (OSError, OverflowError, ValueError):
+        return ""
+
+
+def _normalize_utilization_pct(raw: Any) -> Optional[float]:
+    """Normalize utilization (0..1 fraction or 0..100 percentage) to 0..100 percentage."""
+    if not isinstance(raw, (int, float)):
+        return None
+    val = float(raw)
+    if 0.0 <= val <= 1.0:
+        val *= 100.0
+    return round(max(0.0, min(100.0, val)), 1)
+
+
+def record_claude_rate_limit_event(event: dict[str, Any], source: str = "stream_json") -> dict[str, Any]:
+    """Persist an official Claude Code ``rate_limit_event`` frame into ``CLAUDE_RATE_LIMITS_PATH``.
+
+    Merges ``unifiedWindows`` and top-level ``rate_limit_info`` cleanly so both
+    ``five_hour`` and ``seven_day`` windows accumulate without overwriting each other.
+    """
+    info = event.get("rate_limit_info") if isinstance(event.get("rate_limit_info"), dict) else event
+    if not isinstance(info, dict):
+        return {}
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    snap = _read_json_file(CLAUDE_RATE_LIMITS_PATH)
+    windows: dict[str, Any] = dict(snap.get("windows") or {})
+
+    # Parse unifiedWindows map if provided by Claude Code
+    unified = info.get("unifiedWindows")
+    if isinstance(unified, dict):
+        for wkey, wval in unified.items():
+            if not isinstance(wval, dict):
+                continue
+            used = _normalize_utilization_pct(wval.get("utilization"))
+            resets_at = wval.get("resetsAt") or wval.get("resets_at")
+            windows[str(wkey)] = {
+                "used_percentage": used,
+                "remaining_percentage": round(max(0.0, 100.0 - used), 1) if used is not None else None,
+                "resets_at": int(resets_at) if isinstance(resets_at, (int, float)) else None,
+                "status": str(wval.get("status") or info.get("status") or "allowed"),
+                "surpassed_threshold": wval.get("surpassedThreshold"),
+                "source": source,
+                "updated_at": now_iso,
+            }
+
+    # Also capture primary rateLimitType entry
+    rl_type = str(info.get("rateLimitType") or info.get("rate_limit_type") or "").strip()
+    if rl_type:
+        used = _normalize_utilization_pct(info.get("utilization"))
+        resets_at = info.get("resetsAt") or info.get("resets_at")
+        existing = windows.get(rl_type) if isinstance(windows.get(rl_type), dict) else {}
+        windows[rl_type] = {
+            "used_percentage": used if used is not None else existing.get("used_percentage"),
+            "remaining_percentage": (
+                round(max(0.0, 100.0 - used), 1)
+                if used is not None
+                else existing.get("remaining_percentage")
+            ),
+            "resets_at": int(resets_at) if isinstance(resets_at, (int, float)) else existing.get("resets_at"),
+            "status": str(info.get("status") or existing.get("status") or "allowed"),
+            "surpassed_threshold": info.get("surpassedThreshold", existing.get("surpassed_threshold")),
+            "source": source,
+            "updated_at": now_iso,
+        }
+
+    snap["windows"] = windows
+    snap["status"] = str(info.get("status") or snap.get("status") or "allowed")
+    if "overageEnabled" in info:
+        snap["overage_enabled"] = bool(info.get("overageEnabled"))
+    if info.get("overageDisabledReason"):
+        snap["overage_disabled_reason"] = str(info.get("overageDisabledReason"))
+    snap["source"] = source
+    snap["updated_at"] = now_iso
+    try:
+        _atomic_write_json(CLAUDE_RATE_LIMITS_PATH, snap)
+    except OSError:
+        pass
+    return snap
+
+
+def get_claude_live_quota() -> dict[str, Any]:
+    """Read the last captured official Claude 5h/7d rate-limit snapshot with live countdowns."""
+    snap = _read_json_file(CLAUDE_RATE_LIMITS_PATH)
+    raw_windows = snap.get("windows") if isinstance(snap.get("windows"), dict) else {}
+    now_utc = datetime.now(timezone.utc)
+    now_ts = now_utc.timestamp()
+    buckets: list[dict[str, Any]] = []
+
+    ordered_keys = [
+        ("five_hour", "5-Hour Window"),
+        ("seven_day", "Weekly Window"),
+        ("seven_day_opus", "Weekly Opus"),
+        ("seven_day_sonnet", "Weekly Sonnet"),
+    ]
+    seen: set[str] = set()
+    for key, label in ordered_keys:
+        entry = raw_windows.get(key)
+        if not isinstance(entry, dict):
+            continue
+        seen.add(key)
+        resets_at = entry.get("resets_at")
+        reset_iso = _format_epoch_utc(resets_at)
+        expired = isinstance(resets_at, (int, float)) and float(resets_at) <= now_ts
+        used = entry.get("used_percentage")
+        rem = entry.get("remaining_percentage")
+        if expired:
+            used = 0.0
+            rem = 100.0
+        buckets.append(
+            {
+                "id": key,
+                "name": label,
+                "window": "5h" if key == "five_hour" else "weekly",
+                "used_percent": float(used) if isinstance(used, (int, float)) else None,
+                "remaining_percent": float(rem) if isinstance(rem, (int, float)) else None,
+                "status": "reset" if expired else str(entry.get("status") or "allowed"),
+                "reset_time": reset_iso,
+                "reset_in": "window reset" if expired else _format_reset_countdown(reset_iso, now_utc),
+                "source": str(entry.get("source") or snap.get("source") or ""),
+                "updated_at": str(entry.get("updated_at") or snap.get("updated_at") or ""),
+            }
+        )
+
+    for key, entry in raw_windows.items():
+        if key in seen or not isinstance(entry, dict):
+            continue
+        resets_at = entry.get("resets_at")
+        reset_iso = _format_epoch_utc(resets_at)
+        used = entry.get("used_percentage")
+        rem = entry.get("remaining_percentage")
+        buckets.append(
+            {
+                "id": str(key),
+                "name": str(key).replace("_", " ").title(),
+                "window": str(key),
+                "used_percent": float(used) if isinstance(used, (int, float)) else None,
+                "remaining_percent": float(rem) if isinstance(rem, (int, float)) else None,
+                "status": str(entry.get("status") or "allowed"),
+                "reset_time": reset_iso,
+                "reset_in": _format_reset_countdown(reset_iso, now_utc),
+                "source": str(entry.get("source") or snap.get("source") or ""),
+                "updated_at": str(entry.get("updated_at") or snap.get("updated_at") or ""),
+            }
+        )
+
+    return {
+        "available": len(buckets) > 0,
+        "buckets": buckets,
+        "status": str(snap.get("status") or ""),
+        "overage_enabled": snap.get("overage_enabled"),
+        "overage_disabled_reason": str(snap.get("overage_disabled_reason") or ""),
+        "source": str(snap.get("source") or ""),
+        "updated_at": str(snap.get("updated_at") or ""),
+    }
+
+
+def is_claude_statusline_hook_enabled() -> bool:
+    """Return True if ``~/.claude/settings.json`` points ``statusLine`` to our hook script."""
+    cfg = _read_json_file(CLAUDE_SETTINGS_PATH)
+    sl = cfg.get("statusLine")
+    if not isinstance(sl, dict):
+        return False
+    cmd = str(sl.get("command") or "")
+    return "claude_statusline_hook.py" in cmd
+
+
+def set_claude_statusline_hook(enabled: bool) -> dict[str, Any]:
+    """Enable or disable our official Claude Code ``statusLine`` quota hook in ``~/.claude/settings.json``."""
+    cfg = _read_json_file(CLAUDE_SETTINGS_PATH)
+    if enabled:
+        import sys as _sys
+
+        py_exe = _sys.executable or "python"
+        cmd = f'"{py_exe}" "{CLAUDE_STATUSLINE_SCRIPT}"'
+        cfg["statusLine"] = {"type": "command", "command": cmd}
+    else:
+        sl = cfg.get("statusLine")
+        if isinstance(sl, dict) and "claude_statusline_hook.py" in str(sl.get("command") or ""):
+            cfg.pop("statusLine", None)
+    _atomic_write_json(CLAUDE_SETTINGS_PATH, cfg)
+    return {"enabled": is_claude_statusline_hook_enabled(), "script": str(CLAUDE_STATUSLINE_SCRIPT)}
+
+
+def probe_claude_live_quota() -> dict[str, Any]:
+    """Run a minimal bare Haiku CLI turn on explicit user demand to fetch live ``rate_limit_event``.
+
+    Uses ``--bare --model haiku --max-turns 1 --no-session-persistence`` so no plugins
+    or persistent sessions are created, and works even when Claude Desktop is closed.
+    """
+    exe = discover_sessions.find_claude_exe()
+    if not exe:
+        return {"ok": False, "error": "claude.exe not found", "live_quota": get_claude_live_quota()}
+
+    proc = _safe_run(
+        [
+            exe,
+            "-p",
+            "--model",
+            "haiku",
+            "--max-turns",
+            "1",
+            "--tools",
+            "",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--no-session-persistence",
+            "Reply with: ok",
+        ],
+        timeout=25.0,
+    )
+    if proc is None:
+        return {"ok": False, "error": "Claude probe timed out", "live_quota": get_claude_live_quota()}
+
+    captured = 0
+    err_msg = ""
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if obj.get("type") == "rate_limit_event":
+            record_claude_rate_limit_event(obj, source="live_probe")
+            captured += 1
+        elif obj.get("type") == "result" and obj.get("is_error"):
+            err_msg = str(obj.get("result") or "Claude probe error")
+
+    return {
+        "ok": proc.returncode == 0 and not err_msg,
+        "captured_events": captured,
+        "error": err_msg or (proc.stderr.strip() if proc.returncode != 0 else ""),
+        "live_quota": get_claude_live_quota(),
+    }
+
+
 def get_claude_account_status() -> dict[str, Any]:
     """Return safe account/plan status from ``claude auth status`` and CLI version."""
     exe = discover_sessions.find_claude_exe()
@@ -691,8 +943,10 @@ def get_provider_overview(force_refresh: bool = False) -> dict[str, Any]:
                 "idleCompaction": bool(claude_settings.get("idleCompaction", False)),
                 "skipWorkflowUsageWarning": bool(claude_settings.get("skipWorkflowUsageWarning", False)),
                 "model_compact_count": len(claude_settings.get("modelSettings") or {}),
+                "statusline_hook_enabled": is_claude_statusline_hook_enabled(),
             },
             "mcp_servers": claude_mcps,
+            "live_quota": get_claude_live_quota(),
             "local_usage": claude_usage,
             "scanning": claude_scanning,
             "scan_error": claude_scan_err,

@@ -369,6 +369,29 @@ export interface ClaudeLocalWindow {
   models: Array<{ model: string; tokens: number; calls: number; cost_usd: number }>;
 }
 
+export interface ClaudeQuotaBucket {
+  id: string;
+  name: string;
+  window: string;
+  used_percent: number | null;
+  remaining_percent: number | null;
+  status: string;
+  reset_time: string;
+  reset_in: string;
+  source: string;
+  updated_at: string;
+}
+
+export interface ClaudeLiveQuota {
+  available: boolean;
+  buckets: ClaudeQuotaBucket[];
+  status: string;
+  overage_enabled?: boolean | null;
+  overage_disabled_reason?: string;
+  source: string;
+  updated_at: string;
+}
+
 export interface ProviderOverview {
   ok: boolean;
   generated_at: string;
@@ -423,8 +446,10 @@ export interface ProviderOverview {
       idleCompaction: boolean;
       skipWorkflowUsageWarning: boolean;
       model_compact_count: number;
+      statusline_hook_enabled?: boolean;
     };
     mcp_servers: Array<{ name: string; type: string; target: string }>;
+    live_quota?: ClaudeLiveQuota;
     local_usage: {
       window_5h: ClaudeLocalWindow;
       window_7d: ClaudeLocalWindow;

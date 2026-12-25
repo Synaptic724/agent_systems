@@ -14,6 +14,7 @@ import {
   Terminal,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "../api";
 import type { ModelsCatalog, ProviderOverview } from "../types";
@@ -68,6 +69,8 @@ export function ProviderSettingsModal({ onClose }: Props) {
   const [claudeIdleCompact, setClaudeIdleCompact] = useState(false);
   const [claudeSkipWarn, setClaudeSkipWarn] = useState(true);
   const [savingClaude, setSavingClaude] = useState(false);
+  const [probingClaude, setProbingClaude] = useState(false);
+  const [togglingHook, setTogglingHook] = useState(false);
   const [claudeLoginMsg, setClaudeLoginMsg] = useState("");
 
   const syncEditableForms = (ov: ProviderOverview) => {
@@ -169,6 +172,48 @@ export function ProviderSettingsModal({ onClose }: Props) {
       setClaudeLoginMsg(res.message || "Opened PowerShell to run `claude auth login`.");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleProbeClaudeQuota = async () => {
+    if (probingClaude) return;
+    setProbingClaude(true);
+    setError("");
+    try {
+      const res = await api.probeClaudeLiveQuota();
+      if (!res.ok && res.error) {
+        setError(res.error);
+      } else {
+        showNotice(
+          res.captured_events > 0
+            ? `Updated live Claude quota (${res.captured_events} event${res.captured_events === 1 ? "" : "s"}).`
+            : "Probe completed (no rate-limit warning emitted right now — quota well within limits)."
+        );
+      }
+      await loadOverview(false, false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingClaude(false);
+    }
+  };
+
+  const handleToggleStatuslineHook = async (nextEnabled: boolean) => {
+    if (togglingHook) return;
+    setTogglingHook(true);
+    setError("");
+    try {
+      const res = await api.toggleClaudeStatuslineHook(nextEnabled);
+      await loadOverview(false, false);
+      showNotice(
+        res.enabled
+          ? "Enabled Claude Code statusLine hook (auto-captures 5h & 7d % on interactive sessions)."
+          : "Disabled Claude Code statusLine hook."
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setTogglingHook(false);
     }
   };
 
@@ -428,16 +473,39 @@ export function ProviderSettingsModal({ onClose }: Props) {
                       <span className="badge badge-state-busy">Scanning transcripts…</span>
                     )}
                   </div>
-                  <a
-                    className="btn btn-sm"
-                    href={claude?.official_usage_url || "https://claude.ai/settings/usage"}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="Open Anthropic's official Claude plan usage page"
-                  >
-                    <ExternalLink size={12} />
-                    claude.ai Usage
-                  </a>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void handleProbeClaudeQuota()}
+                      disabled={probingClaude || !claude?.account.loggedIn}
+                      title="Run a minimal bare Haiku CLI check (~0.8s) to fetch live Anthropic rate-limit % even when Claude Desktop is closed"
+                    >
+                      <Zap size={12} />
+                      {probingClaude ? "Checking..." : "Check Live Quota"}
+                    </button>
+                    <button
+                      className={`btn btn-sm ${
+                        claude?.settings.statusline_hook_enabled ? "btn-start" : ""
+                      }`}
+                      onClick={() =>
+                        void handleToggleStatuslineHook(!claude?.settings.statusline_hook_enabled)
+                      }
+                      disabled={togglingHook}
+                      title="Toggle official Claude Code statusLine hook in ~/.claude/settings.json to auto-capture 5h & 7d % during interactive sessions"
+                    >
+                      {claude?.settings.statusline_hook_enabled ? "Hook: ON" : "Enable Live Hook"}
+                    </button>
+                    <a
+                      className="btn btn-sm"
+                      href={claude?.official_usage_url || "https://claude.ai/settings/usage"}
+                      target="_blank"
+                      rel="noreferrer"
+                      title="Open Anthropic's official Claude plan usage page"
+                    >
+                      <ExternalLink size={12} />
+                      claude.ai
+                    </a>
+                  </div>
                 </div>
 
                 {claude?.account.email && (
@@ -447,6 +515,72 @@ export function ProviderSettingsModal({ onClose }: Props) {
                     {claudeUsage?.rolling_5h_next_expiry_in
                       ? ` · Oldest 5h activity rolls off in ${claudeUsage.rolling_5h_next_expiry_in}`
                       : ""}
+                  </div>
+                )}
+
+                {/* Official Claude Server-Side Quota Bars (captured from stream-json / statusLine) */}
+                {claude?.live_quota?.available ? (
+                  <div className="quota-group-box">
+                    <div className="usage-win-head">
+                      <span>Anthropic Live Quota Snapshot</span>
+                      <span className="mono-pill">
+                        {claude.live_quota.status && `${claude.live_quota.status} · `}
+                        {claude.live_quota.source || "captured"}
+                        {claude.live_quota.updated_at
+                          ? ` · ${new Date(claude.live_quota.updated_at).toLocaleTimeString()}`
+                          : ""}
+                      </span>
+                    </div>
+                    <div className="quota-buckets-list">
+                      {claude.live_quota.buckets.map((b) => {
+                        const usedPct = b.used_percent ?? 0;
+                        const remPct = b.remaining_percent ?? Math.max(0, 100 - usedPct);
+                        const cls = usageColorClass(usedPct);
+                        const fillW = usedPct > 0 ? Math.max(2, usedPct) : 0;
+                        return (
+                          <div className="quota-bucket-row" key={b.id}>
+                            <div className="quota-bucket-top">
+                              <span className="quota-bucket-label">{b.name}</span>
+                              <span className={`quota-bucket-pct ctx-pct-label ${cls}`}>
+                                <strong>{remPct.toFixed(1)}%</strong> left ·{" "}
+                                {usedPct.toFixed(1)}% used
+                              </span>
+                            </div>
+                            <div className="ctx-bar-track">
+                              <div
+                                className={`ctx-bar-fill ${cls}`}
+                                style={{ width: `${fillW}%` }}
+                              />
+                              <span className="ctx-bar-tick" style={{ left: "70%" }} title="70% yellow" />
+                              <span className="ctx-bar-tick" style={{ left: "90%" }} title="90% red" />
+                            </div>
+                            <div className="quota-bucket-foot">
+                              <span>
+                                {b.reset_in ? (
+                                  <>
+                                    <Clock size={10} style={{ verticalAlign: "-1px", marginRight: 4 }} />
+                                    Resets in <strong>{b.reset_in}</strong>
+                                  </>
+                                ) : (
+                                  b.status
+                                )}
+                              </span>
+                              {b.reset_time && (
+                                <span style={{ fontFamily: "var(--font-mono)", fontSize: 10.5 }}>
+                                  {new Date(b.reset_time).toLocaleString()}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="provider-footnote">
+                    Click <strong>Check Live Quota</strong> (works even with Claude Desktop closed)
+                    or <strong>Enable Live Hook</strong> to display Anthropic's official 5-hour &amp;
+                    weekly % quota bars here.
                   </div>
                 )}
 
@@ -910,6 +1044,18 @@ export function ProviderSettingsModal({ onClose }: Props) {
                     type="checkbox"
                     checked={claudeSkipWarn}
                     onChange={(e) => setClaudeSkipWarn(e.target.checked)}
+                  />
+                </label>
+
+                <label className="chat-opt-row-inline" style={{ cursor: "pointer" }}>
+                  <span>
+                    Live Quota <code>statusLine</code> Hook (auto-captures 5h &amp; 7d % from interactive Claude sessions)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(claude.settings.statusline_hook_enabled)}
+                    disabled={togglingHook}
+                    onChange={(e) => void handleToggleStatuslineHook(e.target.checked)}
                   />
                 </label>
               </section>

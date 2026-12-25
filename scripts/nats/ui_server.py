@@ -187,6 +187,10 @@ class ProviderSettingsPatch(BaseModel):
     settings: dict[str, Any] = Field(default_factory=dict)
 
 
+class StatusLineHookToggle(BaseModel):
+    enabled: bool = True
+
+
 class PreferenceUpdate(BaseModel):
     value: Any
 
@@ -284,6 +288,17 @@ async def api_patch_agy_settings(req: ProviderSettingsPatch) -> dict[str, Any]:
 async def api_patch_claude_settings(req: ProviderSettingsPatch) -> dict[str, Any]:
     saved = await asyncio.to_thread(provider_intel.update_claude_settings, req.settings)
     return {"ok": True, "settings": saved}
+
+
+@app.post("/api/providers/claude/probe-quota")
+async def api_probe_claude_quota() -> dict[str, Any]:
+    return await asyncio.to_thread(provider_intel.probe_claude_live_quota)
+
+
+@app.post("/api/providers/claude/statusline-hook")
+async def api_toggle_claude_statusline_hook(req: StatusLineHookToggle) -> dict[str, Any]:
+    res = await asyncio.to_thread(provider_intel.set_claude_statusline_hook, req.enabled)
+    return {"ok": True, **res}
 
 
 @app.get("/api/sessions/{session_id}/context")
