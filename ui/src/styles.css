@@ -807,12 +807,40 @@ textarea {
 }
 
 .split-panes-grid .pane-header {
-  flex-wrap: wrap;
-  row-gap: 8px;
+  flex-wrap: nowrap;
+  padding: 10px 14px;
+  gap: 8px;
 }
 
 .split-panes-grid .hdr-btn-text {
   display: none;
+}
+
+.split-panes-grid .composer-chip-hide-split {
+  display: none;
+}
+
+.split-panes-grid .composer-chip-model {
+  max-width: 155px;
+}
+
+.split-panes-grid .composer-wrap {
+  padding: 10px 14px 14px;
+}
+
+.split-panes-grid .messages-scroll {
+  padding: 16px 16px;
+}
+
+.split-session-select {
+  max-width: 175px;
+}
+
+.hdr-more-group-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
 }
 
 .mono-chip {
