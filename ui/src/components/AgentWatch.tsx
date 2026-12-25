@@ -413,9 +413,10 @@ export function AgentWatch({
     setErrorsBySession((prev) => ({ ...prev, [sid]: msg }));
   }, []);
 
-  const loadSidebar = useCallback(async () => {
+  const loadSidebar = useCallback(async (retryAttempt = 0) => {
     try {
       const [gRes, sRes] = await Promise.all([api.listGroups(), api.listSessions()]);
+      setGlobalError("");
       setGroups(gRes.groups);
       setSessions(sRes.sessions);
       setSelectedId((prev) => {
@@ -423,6 +424,10 @@ export function AgentWatch({
         return sRes.sessions[0]?.session_id || "";
       });
     } catch (e) {
+      if (retryAttempt < 2) {
+        window.setTimeout(() => void loadSidebar(retryAttempt + 1), 1200);
+        return;
+      }
       setGlobalError(e instanceof Error ? e.message : String(e));
     }
   }, []);

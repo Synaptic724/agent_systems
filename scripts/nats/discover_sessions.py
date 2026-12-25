@@ -189,16 +189,19 @@ def discover_agy_sessions(limit: int = 40) -> list[dict[str, Any]]:
     brain_root = Path.home() / ".gemini" / "antigravity-cli" / "brain"
 
     if agy_exe:
-        proc = subprocess.run(
-            [agy_exe, "conversations", "list", "--limit", str(max(1, limit)), "--sort", "age"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=8,
-            check=False,
-        )
-        if proc.returncode == 0:
+        try:
+            proc = subprocess.run(
+                [agy_exe, "conversations", "list", "--limit", str(max(1, limit)), "--sort", "age"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            proc = None
+        if proc is not None and proc.returncode == 0:
             # Lines look like:
             # bd8c0f3b-...  6.8 MB    2026-12-25 08:07  active  Configure agy remote
             row_re = re.compile(
@@ -214,6 +217,10 @@ def discover_agy_sessions(limit: int = 40) -> list[dict[str, Any]]:
                     mod_iso = datetime.strptime(mod_str, "%Y-%m-%d %H:%M").astimezone(timezone.utc).isoformat()
                 except ValueError:
                     mod_iso = mod_str
+                try:
+                    t_size = transcript.stat().st_size if transcript.exists() else 0
+                except OSError:
+                    t_size = 0
                 sessions[cid] = {
                     "runtime": "agy",
                     "session_id": cid,
@@ -222,21 +229,27 @@ def discover_agy_sessions(limit: int = 40) -> list[dict[str, Any]]:
                     "git_branch": "",
                     "status": status.strip(),
                     "modified_at": mod_iso,
-                    "size_bytes": transcript.stat().st_size if transcript.exists() else 0,
+                    "size_bytes": t_size,
                     "transcript_path": str(transcript) if transcript.exists() else "",
                     "preview": "",
                 }
 
     # Supplement with any brain transcript directories not returned above
     if brain_root.exists():
-        for tpath in sorted(
-            brain_root.glob("*/.system_generated/logs/transcript.jsonl"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )[:limit]:
+        candidates: list[tuple[float, Path]] = []
+        for tpath in brain_root.glob("*/.system_generated/logs/transcript.jsonl"):
+            try:
+                candidates.append((tpath.stat().st_mtime, tpath))
+            except OSError:
+                continue
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        for _mtime, tpath in candidates[:limit]:
             cid = tpath.parent.parent.parent.name
             if cid not in sessions:
-                stat = tpath.stat()
+                try:
+                    stat = tpath.stat()
+                except OSError:
+                    continue
                 sessions[cid] = {
                     "runtime": "agy",
                     "session_id": cid,
@@ -251,9 +264,12 @@ def discover_agy_sessions(limit: int = 40) -> list[dict[str, Any]]:
                 }
             # Extract a quick preview from tail of transcript
             if not sessions[cid]["preview"]:
-                turns = read_agy_transcript(cid, limit=4)
-                if turns:
-                    sessions[cid]["preview"] = turns[-1]["text"][:180]
+                try:
+                    turns = read_agy_transcript(cid, limit=4)
+                    if turns:
+                        sessions[cid]["preview"] = turns[-1]["text"][:180]
+                except OSError:
+                    pass
 
     ordered = sorted(sessions.values(), key=lambda x: str(x.get("modified_at", "")), reverse=True)
     return ordered[:limit]
@@ -552,16 +568,19 @@ def list_available_models() -> dict[str, Any]:
     agy_families: dict[str, dict[str, Any]] = {}
     agy_exe = find_agy_exe()
     if agy_exe:
-        proc = subprocess.run(
-            [agy_exe, "models"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if proc.returncode == 0:
+        try:
+            proc = subprocess.run(
+                [agy_exe, "models"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError):
+            proc = None
+        if proc is not None and proc.returncode == 0:
             for line in proc.stdout.splitlines():
                 if "\t" not in line:
                     continue

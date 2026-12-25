@@ -78,8 +78,10 @@ def _get_cached_models(max_age_seconds: float = 300.0) -> dict[str, Any]:
     if _models_cache["data"] is not None and (now - float(_models_cache["ts"])) < max_age_seconds:
         return _models_cache["data"]
     data = discover_sessions.list_available_models()
-    _models_cache["ts"] = now
-    _models_cache["data"] = data
+    # Only cache when agy models populated (avoid caching a transient cold-start CLI timeout)
+    if (data.get("agy") or {}).get("raw") or not discover_sessions.find_agy_exe():
+        _models_cache["ts"] = now
+        _models_cache["data"] = data
     return data
 
 
@@ -396,15 +398,18 @@ async def api_claude_auth_status() -> dict[str, Any]:
         return {"ok": False, "loggedIn": False, "error": "claude.exe not found", "claude_exe": None}
 
     def _check() -> dict[str, Any]:
-        proc = subprocess.run(
-            [exe, "auth", "status"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            timeout=6,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(
+                [exe, "auth", "status"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=8,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            return {"ok": False, "loggedIn": False, "claude_exe": exe, "error": str(exc)}
         try:
             data = json.loads(proc.stdout.strip() or "{}")
         except json.JSONDecodeError:
@@ -517,12 +522,15 @@ async def api_discover_sessions(limit: int = Query(default=60, ge=1, le=150)) ->
 @app.get("/api/sessions")
 async def api_list_sessions() -> dict[str, Any]:
     bound = await asyncio.to_thread(store.list_ui_sessions)
-    # Never block sidebar refreshes on slow external CLI discovery while turns are active
-    discovered = (
-        _discover_cache["data"]
-        if (_discover_cache["data"] is not None and bridge.active_session_ids())
-        else await asyncio.to_thread(_get_cached_discovery, 20.0)
-    ) or {"sessions": []}
+    # Never block or fail /api/sessions if external CLI discovery is slow or times out
+    try:
+        discovered = (
+            _discover_cache["data"]
+            if (_discover_cache["data"] is not None and bridge.active_session_ids())
+            else await asyncio.to_thread(_get_cached_discovery, 20.0)
+        ) or {"sessions": []}
+    except Exception:
+        discovered = _discover_cache["data"] or {"sessions": []}
     disc_map = {str(s["session_id"]): s for s in discovered.get("sessions", [])}
     active_ids = set(bridge.active_session_ids())
 
@@ -687,9 +695,12 @@ async def api_session_transcript(
     if binding is None:
         raise HTTPException(status_code=404, detail="Session binding not found.")
     runtime = str(binding["runtime"])
-    disk_turns = await asyncio.to_thread(
-        discover_sessions.read_transcript, runtime, session_id, limit
-    )
+    try:
+        disk_turns = await asyncio.to_thread(
+            discover_sessions.read_transcript, runtime, session_id, limit
+        )
+    except OSError:
+        disk_turns = []
     app_turns = await asyncio.to_thread(store.list_ui_turns, session_id, limit)
     return {
         "ok": True,
