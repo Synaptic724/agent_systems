@@ -1,8 +1,88 @@
 import React, { useState } from "react";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, FileText } from "lucide-react";
+import { useFileViewer } from "../fileViewerContext";
 
 interface Props {
   text: string;
+  baseCwd?: string;
+  onOpenFile?: (href: string, baseCwd?: string) => void;
+  headingIdPrefix?: string;
+}
+
+export interface MarkdownHeadingItem {
+  level: number;
+  text: string;
+  id: string;
+}
+
+function slugifyHeading(raw: string, idx: number): string {
+  const clean = raw
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_~]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `${clean || "section"}-${idx}`;
+}
+
+export function extractMarkdownHeadings(
+  text: string,
+  headingIdPrefix = "doc-h"
+): MarkdownHeadingItem[] {
+  if (!text) return [];
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: MarkdownHeadingItem[] = [];
+  let inFence = false;
+  let fenceChar = "`";
+  let fenceLen = 3;
+  let idx = 0;
+
+  for (const line of lines) {
+    const fence = line.match(/^(`{3,}|~{3,})/);
+    if (fence) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fence[1][0];
+        fenceLen = fence[1].length;
+      } else if (new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(line)) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(/^(#{1,6})\s+(.+)$/);
+    if (m) {
+      const cleanLabel = m[2]
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/[*_~]/g, "")
+        .trim();
+      out.push({
+        level: m[1].length,
+        text: cleanLabel,
+        id: `${headingIdPrefix}-${slugifyHeading(m[2], idx++)}`,
+      });
+    }
+  }
+  return out;
+}
+
+function isExternalWebUrl(href: string): boolean {
+  return /^https?:\/\//i.test(href);
+}
+
+function isDangerousHref(href: string): boolean {
+  return /^(javascript|vbscript|data):/i.test(href.trim());
+}
+
+function isLocalFileHref(href: string): boolean {
+  const trimmed = href.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith("#")) return false;
+  if (/^(https?|mailto|tel|conversation):/i.test(trimmed)) return false;
+  if (isDangerousHref(trimmed)) return false;
+  return true;
 }
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -30,11 +110,23 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
   );
 }
 
-function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
+function renderLinkLabel(label: string): React.ReactNode {
+  if (label.startsWith("`") && label.endsWith("`") && label.length >= 2) {
+    return <code className="md-inline-code">{label.slice(1, -1)}</code>;
+  }
+  return label;
+}
+
+function renderInline(
+  line: string,
+  keyPrefix: string,
+  openFile?: (href: string, baseCwd?: string) => void,
+  baseCwd?: string
+): React.ReactNode[] {
   const nodes: React.ReactNode[] = [];
-  // Matches: `code`, [label](url), **bold**, *italic*, ~~strike~~, bare https:// URLs
+  // Matches: `code`, <br/>, [label](href), **bold**, *italic*, ~~strike~~, bare https:// or file:/// URLs
   const tokenRe =
-    /(`[^`\n]+`)|(\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|file:\/\/\/[^\s)]+)\))|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(https?:\/\/[^\s<)]+)/g;
+    /(`[^`\n]+`)|(<br\s*\/?>)|(\[([^\]\n]+)\]\(([^)\n]+)\))|(\*\*[^*\n]+\*\*)|(\*[^*\n]+\*)|(~~[^~\n]+~~)|(https?:\/\/[^\s<)]+|file:\/\/\/[^\s<)]+)/gi;
 
   let lastIdx = 0;
   let match: RegExpExecArray | null;
@@ -52,25 +144,80 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
         </code>
       );
     } else if (match[2]) {
-      const label = match[3];
-      const href = match[4];
-      nodes.push(
-        <a className="md-link" key={key} href={href} target="_blank" rel="noreferrer">
-          {label}
-        </a>
-      );
-    } else if (match[5]) {
-      nodes.push(<strong key={key}>{renderInline(match[5].slice(2, -2), `${key}-b`)}</strong>);
+      nodes.push(<br key={key} />);
+    } else if (match[3]) {
+      const label = match[4];
+      const href = match[5].trim();
+      if (isDangerousHref(href)) {
+        nodes.push(<span key={key}>{label}</span>);
+      } else if (openFile && isLocalFileHref(href)) {
+        nodes.push(
+          <a
+            className="md-link md-file-link"
+            key={key}
+            href={href}
+            title={`Open in side viewer: ${href}`}
+            onClick={(e) => {
+              e.preventDefault();
+              openFile(href, baseCwd);
+            }}
+          >
+            <FileText size={11} className="md-file-link-icon" />
+            <span>{renderLinkLabel(label)}</span>
+          </a>
+        );
+      } else if (isExternalWebUrl(href)) {
+        nodes.push(
+          <a className="md-link" key={key} href={href} target="_blank" rel="noreferrer">
+            {renderLinkLabel(label)}
+          </a>
+        );
+      } else {
+        nodes.push(
+          <a className="md-link" key={key} href={href}>
+            {renderLinkLabel(label)}
+          </a>
+        );
+      }
     } else if (match[6]) {
-      nodes.push(<em key={key}>{renderInline(match[6].slice(1, -1), `${key}-i`)}</em>);
-    } else if (match[7]) {
-      nodes.push(<del key={key}>{match[7].slice(2, -2)}</del>);
-    } else if (match[8]) {
       nodes.push(
-        <a className="md-link" key={key} href={match[8]} target="_blank" rel="noreferrer">
-          {match[8]}
-        </a>
+        <strong key={key}>
+          {renderInline(match[6].slice(2, -2), `${key}-b`, openFile, baseCwd)}
+        </strong>
       );
+    } else if (match[7]) {
+      nodes.push(
+        <em key={key}>
+          {renderInline(match[7].slice(1, -1), `${key}-i`, openFile, baseCwd)}
+        </em>
+      );
+    } else if (match[8]) {
+      nodes.push(<del key={key}>{match[8].slice(2, -2)}</del>);
+    } else if (match[9]) {
+      const rawUrl = match[9];
+      if (openFile && rawUrl.toLowerCase().startsWith("file:///")) {
+        nodes.push(
+          <a
+            className="md-link md-file-link"
+            key={key}
+            href={rawUrl}
+            title={`Open in side viewer: ${rawUrl}`}
+            onClick={(e) => {
+              e.preventDefault();
+              openFile(rawUrl, baseCwd);
+            }}
+          >
+            <FileText size={11} className="md-file-link-icon" />
+            <span>{rawUrl}</span>
+          </a>
+        );
+      } else {
+        nodes.push(
+          <a className="md-link" key={key} href={rawUrl} target="_blank" rel="noreferrer">
+            {rawUrl}
+          </a>
+        );
+      }
     }
     lastIdx = tokenRe.lastIndex;
   }
@@ -82,25 +229,41 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
 }
 
 function parseTableRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((c) => c.trim());
+  const trimmed = line.trim().replace(/^\|/, "");
+  const withoutTrailing =
+    trimmed.endsWith("|") && !trimmed.endsWith("\\|") ? trimmed.slice(0, -1) : trimmed;
+  const cells: string[] = [];
+  let cur = "";
+  for (let i = 0; i < withoutTrailing.length; i++) {
+    if (withoutTrailing[i] === "\\" && withoutTrailing[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (withoutTrailing[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += withoutTrailing[i];
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
 }
 
 function isTableSeparator(line: string): boolean {
   return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(line.trim());
 }
 
-export function MarkdownBody({ text }: Props) {
+export function MarkdownBody({ text, baseCwd, onOpenFile, headingIdPrefix }: Props) {
+  const ctx = useFileViewer();
+  const handleOpenFile = onOpenFile || ctx?.openFile;
+
   if (!text) return null;
 
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const blocks: React.ReactNode[] = [];
   let i = 0;
   let blockKey = 0;
+  let headingIdx = 0;
 
   while (i < lines.length) {
     const line = lines[i];
@@ -139,16 +302,20 @@ export function MarkdownBody({ text }: Props) {
       continue;
     }
 
-    // Heading
-    const heading = line.match(/^(#{1,4})\s+(.+)$/);
+    // Heading (h1-h6)
+    const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
       const level = heading[1].length;
-      const content = renderInline(heading[2], `h-${blockKey}`);
+      const content = renderInline(heading[2], `h-${blockKey}`, handleOpenFile, baseCwd);
       const k = `b-${blockKey++}`;
-      if (level === 1) blocks.push(<h1 className="md-h1" key={k}>{content}</h1>);
-      else if (level === 2) blocks.push(<h2 className="md-h2" key={k}>{content}</h2>);
-      else if (level === 3) blocks.push(<h3 className="md-h3" key={k}>{content}</h3>);
-      else blocks.push(<h4 className="md-h4" key={k}>{content}</h4>);
+      const id = headingIdPrefix
+        ? `${headingIdPrefix}-${slugifyHeading(heading[2], headingIdx++)}`
+        : undefined;
+      if (level === 1) blocks.push(<h1 id={id} className="md-h1" key={k}>{content}</h1>);
+      else if (level === 2) blocks.push(<h2 id={id} className="md-h2" key={k}>{content}</h2>);
+      else if (level === 3) blocks.push(<h3 id={id} className="md-h3" key={k}>{content}</h3>);
+      else if (level === 4) blocks.push(<h4 id={id} className="md-h4" key={k}>{content}</h4>);
+      else blocks.push(<h5 id={id} className="md-h4" key={k}>{content}</h5>);
       i++;
       continue;
     }
@@ -169,7 +336,7 @@ export function MarkdownBody({ text }: Props) {
             <thead>
               <tr>
                 {headers.map((h, ci) => (
-                  <th key={ci}>{renderInline(h, `${k}-th-${ci}`)}</th>
+                  <th key={ci}>{renderInline(h, `${k}-th-${ci}`, handleOpenFile, baseCwd)}</th>
                 ))}
               </tr>
             </thead>
@@ -177,7 +344,9 @@ export function MarkdownBody({ text }: Props) {
               {rows.map((r, ri) => (
                 <tr key={ri}>
                   {headers.map((_, ci) => (
-                    <td key={ci}>{renderInline(r[ci] || "", `${k}-td-${ri}-${ci}`)}</td>
+                    <td key={ci}>
+                      {renderInline(r[ci] || "", `${k}-td-${ri}-${ci}`, handleOpenFile, baseCwd)}
+                    </td>
                   ))}
                 </tr>
               ))}
@@ -199,43 +368,73 @@ export function MarkdownBody({ text }: Props) {
       blocks.push(
         <blockquote className="md-quote" key={k}>
           {quoteLines.map((ql, qi) => (
-            <div key={qi}>{renderInline(ql, `${k}-q-${qi}`)}</div>
+            <div key={qi}>{renderInline(ql, `${k}-q-${qi}`, handleOpenFile, baseCwd)}</div>
           ))}
         </blockquote>
       );
       continue;
     }
 
-    // Unordered list
+    // Unordered list (supports indentation & GFM task list checkboxes)
     if (/^\s*[-*+]\s+/.test(line)) {
-      const items: string[] = [];
+      const items: Array<{ text: string; indent: number; task?: boolean }> = [];
       while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*[-*+]\s+/, ""));
+        const raw = lines[i];
+        const indentMatch = raw.match(/^(\s*)/);
+        const indent = Math.min(3, Math.floor((indentMatch?.[1].length || 0) / 2));
+        let body = raw.replace(/^\s*[-*+]\s+/, "");
+        let task: boolean | undefined;
+        const taskMatch = body.match(/^\[( |x|X)\]\s+(.*)$/);
+        if (taskMatch) {
+          task = taskMatch[1].toLowerCase() === "x";
+          body = taskMatch[2];
+        }
+        items.push({ text: body, indent, task });
         i++;
       }
       const k = `b-${blockKey++}`;
       blocks.push(
         <ul className="md-list" key={k}>
           {items.map((it, li) => (
-            <li key={li}>{renderInline(it, `${k}-ul-${li}`)}</li>
+            <li
+              key={li}
+              className={it.task !== undefined ? "md-task-item" : undefined}
+              style={it.indent > 0 ? { marginLeft: it.indent * 16 } : undefined}
+            >
+              {it.task !== undefined && (
+                <input
+                  type="checkbox"
+                  checked={it.task}
+                  readOnly
+                  className="md-task-checkbox"
+                  tabIndex={-1}
+                />
+              )}
+              <span>{renderInline(it.text, `${k}-ul-${li}`, handleOpenFile, baseCwd)}</span>
+            </li>
           ))}
         </ul>
       );
       continue;
     }
 
-    // Ordered list
+    // Ordered list (also collects indented continuation lines cleanly)
     if (/^\s*\d+\.\s+/.test(line)) {
-      const items: string[] = [];
+      const items: Array<{ text: string; indent: number }> = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
-        items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
+        const raw = lines[i];
+        const indentMatch = raw.match(/^(\s*)/);
+        const indent = Math.min(3, Math.floor((indentMatch?.[1].length || 0) / 2));
+        items.push({ text: raw.replace(/^\s*\d+\.\s+/, ""), indent });
         i++;
       }
       const k = `b-${blockKey++}`;
       blocks.push(
         <ol className="md-list" key={k}>
           {items.map((it, li) => (
-            <li key={li}>{renderInline(it, `${k}-ol-${li}`)}</li>
+            <li key={li} style={it.indent > 0 ? { marginLeft: it.indent * 16 } : undefined}>
+              {renderInline(it.text, `${k}-ol-${li}`, handleOpenFile, baseCwd)}
+            </li>
           ))}
         </ol>
       );
@@ -248,7 +447,7 @@ export function MarkdownBody({ text }: Props) {
       i < lines.length &&
       lines[i].trim() &&
       !/^(`{3,}|~{3,})/.test(lines[i]) &&
-      !/^(#{1,4})\s+/.test(lines[i]) &&
+      !/^(#{1,6})\s+/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !lines[i].trimStart().startsWith(">") &&
@@ -263,7 +462,7 @@ export function MarkdownBody({ text }: Props) {
         {paraLines.map((pl, pi) => (
           <React.Fragment key={pi}>
             {pi > 0 && <br />}
-            {renderInline(pl, `${k}-p-${pi}`)}
+            {renderInline(pl, `${k}-p-${pi}`, handleOpenFile, baseCwd)}
           </React.Fragment>
         ))}
       </p>

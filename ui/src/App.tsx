@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ChevronLeft,
@@ -30,10 +30,13 @@ import type {
   ThemeMode,
 } from "./types";
 import { AgentWatch } from "./components/AgentWatch";
+import { DocumentViewerPane } from "./components/DocumentViewerPane";
+import type { OpenDocTab } from "./components/DocumentViewerPane";
 import { MessageHub } from "./components/MessageHub";
 import { ProviderSettingsModal } from "./components/ProviderSettingsModal";
 import { RightStatusSidebar } from "./components/RightStatusSidebar";
 import { SettingsModal } from "./components/SettingsModal";
+import { FileViewerProvider } from "./fileViewerContext";
 
 declare global {
   interface Window {
@@ -144,6 +147,139 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showProviderSettingsModal, setShowProviderSettingsModal] = useState(false);
   const [restartingBackend, setRestartingBackend] = useState(false);
+
+  // Side-by-side Document Viewer state (accessible from AgentWatch, MessageHub, Group Notes, & Docs)
+  const [openDocTabs, setOpenDocTabs] = useState<OpenDocTab[]>([]);
+  const [activeDocTabId, setActiveDocTabId] = useState<string>("");
+  const openDocTabsRef = useRef<OpenDocTab[]>([]);
+  useEffect(() => {
+    openDocTabsRef.current = openDocTabs;
+  }, [openDocTabs]);
+
+  const [docViewerWidthPct, setDocViewerWidthPct] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem("agentcommand.doc_viewer_width_pct") || "46");
+    return Number.isFinite(saved) && saved >= 26 && saved <= 76 ? saved : 46;
+  });
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.doc_viewer_width_pct", String(docViewerWidthPct));
+  }, [docViewerWidthPct]);
+
+  const loadDocIntoTab = useCallback(async (tabId: string, rawHref: string, baseCwd: string) => {
+    setOpenDocTabs((prev) =>
+      prev.map((t) => (t.id === tabId ? { ...t, loading: true, error: "" } : t))
+    );
+    try {
+      const doc = await api.readLocalFile(rawHref, baseCwd);
+      const canonId = doc.path.toLowerCase();
+      setOpenDocTabs((prev) => {
+        const existingOther = prev.find((t) => t.id === canonId && t.id !== tabId);
+        if (existingOther) {
+          return prev
+            .filter((t) => t.id !== tabId)
+            .map((t) =>
+              t.id === canonId
+                ? {
+                    ...t,
+                    rawHref,
+                    baseCwd: doc.parent_dir || baseCwd,
+                    doc,
+                    loading: false,
+                    error: "",
+                    lineStart: doc.line_start,
+                    lineEnd: doc.line_end,
+                  }
+                : t
+            );
+        }
+        return prev.map((t) =>
+          t.id === tabId
+            ? {
+                ...t,
+                id: canonId,
+                baseCwd: doc.parent_dir || baseCwd,
+                doc,
+                loading: false,
+                error: "",
+                lineStart: doc.line_start,
+                lineEnd: doc.line_end,
+              }
+            : t
+        );
+      });
+      setActiveDocTabId((cur) => (cur === tabId ? canonId : cur));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setOpenDocTabs((prev) =>
+        prev.map((t) => (t.id === tabId ? { ...t, loading: false, error: msg } : t))
+      );
+    }
+  }, []);
+
+  const handleOpenFileInViewer = useCallback(
+    (rawHref: string, baseCwd = "") => {
+      const cleaned = rawHref.trim();
+      if (!cleaned) return;
+      const lowerCleaned = cleaned.toLowerCase();
+      const tempId = `doc:${lowerCleaned}`;
+      const existing = openDocTabsRef.current.find(
+        (t) =>
+          t.id === tempId ||
+          t.id === lowerCleaned ||
+          (t.rawHref.toLowerCase() === lowerCleaned && t.baseCwd === baseCwd)
+      );
+      if (existing) {
+        setActiveDocTabId(existing.id);
+        void loadDocIntoTab(existing.id, cleaned, baseCwd);
+        return;
+      }
+      const newTab: OpenDocTab = {
+        id: tempId,
+        rawHref: cleaned,
+        baseCwd,
+        doc: null,
+        loading: true,
+        error: "",
+        lineStart: null,
+        lineEnd: null,
+      };
+      setOpenDocTabs((prev) => [...prev, newTab]);
+      setActiveDocTabId(tempId);
+      void loadDocIntoTab(tempId, cleaned, baseCwd);
+    },
+    [loadDocIntoTab]
+  );
+
+  const handleReloadDocTab = useCallback(
+    (tabId: string) => {
+      const tab = openDocTabsRef.current.find((t) => t.id === tabId);
+      if (!tab) return;
+      void loadDocIntoTab(tab.id, tab.doc?.path || tab.rawHref, tab.baseCwd);
+    },
+    [loadDocIntoTab]
+  );
+
+  const handleCloseDocTab = useCallback((tabId: string) => {
+    const prev = openDocTabsRef.current;
+    const idx = prev.findIndex((t) => t.id === tabId);
+    const next = prev.filter((t) => t.id !== tabId);
+    setOpenDocTabs(next);
+    setActiveDocTabId((cur) => {
+      if (cur !== tabId) return cur;
+      if (next.length === 0) return "";
+      return next[Math.min(idx, next.length - 1)].id;
+    });
+  }, []);
+
+  const handleCloseAllDocs = useCallback(() => {
+    setOpenDocTabs([]);
+    setActiveDocTabId("");
+  }, []);
+
+  const fileViewerContextValue = useMemo(
+    () => ({ openFile: handleOpenFileInViewer }),
+    [handleOpenFileInViewer]
+  );
 
   const handleRestartBackend = async () => {
     if (restartingBackend) return;
@@ -837,35 +973,53 @@ export default function App() {
         )}
 
         {/* Inner Workspace Window Frame */}
-        <div className="inner-window-wrap">
-          <div className="inner-window-frame">
-            <div style={{ display: view === "agentwatch" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
-              <AgentWatch
-                refreshTick={refreshTick}
-                isActive={view === "agentwatch"}
-                chatSettings={chatSettings}
-                providerBilling={providerBilling}
-                onChatSettingsChange={handleChatSettingsChange}
-                pendingRelay={pendingRelay}
-                onRelayHandled={() => setPendingRelay(null)}
-                menuCommand={menuCmd}
-                onMenuCommandHandled={() => setMenuCmd(null)}
-              />
-            </div>
-            <div style={{ display: view === "messagehub" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
-              <MessageHub
-                refreshTick={refreshTick}
-                isActive={view === "messagehub"}
-                chatSettings={chatSettings}
-                onChatSettingsChange={handleChatSettingsChange}
-                focusDm={focusDm}
-                onFocusDmHandled={() => setFocusDm(null)}
-                onLiveEvent={handleHubLiveEvent}
-                onRelayToSession={handleRelayToSession}
-              />
+        <FileViewerProvider value={fileViewerContextValue}>
+          <div className="inner-window-wrap">
+            <div className={`inner-window-frame ${openDocTabs.length > 0 ? "has-doc-viewer" : ""}`}>
+              <div className="inner-window-primary">
+                <div style={{ display: view === "agentwatch" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
+                  <AgentWatch
+                    refreshTick={refreshTick}
+                    isActive={view === "agentwatch"}
+                    chatSettings={chatSettings}
+                    providerBilling={providerBilling}
+                    onChatSettingsChange={handleChatSettingsChange}
+                    pendingRelay={pendingRelay}
+                    onRelayHandled={() => setPendingRelay(null)}
+                    menuCommand={menuCmd}
+                    onMenuCommandHandled={() => setMenuCmd(null)}
+                  />
+                </div>
+                <div style={{ display: view === "messagehub" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
+                  <MessageHub
+                    refreshTick={refreshTick}
+                    isActive={view === "messagehub"}
+                    chatSettings={chatSettings}
+                    onChatSettingsChange={handleChatSettingsChange}
+                    focusDm={focusDm}
+                    onFocusDmHandled={() => setFocusDm(null)}
+                    onLiveEvent={handleHubLiveEvent}
+                    onRelayToSession={handleRelayToSession}
+                  />
+                </div>
+              </div>
+
+              {openDocTabs.length > 0 && (
+                <DocumentViewerPane
+                  tabs={openDocTabs}
+                  activeTabId={activeDocTabId}
+                  widthPct={docViewerWidthPct}
+                  onWidthPctChange={setDocViewerWidthPct}
+                  onSelectTab={setActiveDocTabId}
+                  onCloseTab={handleCloseDocTab}
+                  onCloseAll={handleCloseAllDocs}
+                  onReloadTab={handleReloadDocTab}
+                  onOpenFile={handleOpenFileInViewer}
+                />
+              )}
             </div>
           </div>
-        </div>
+        </FileViewerProvider>
 
         {/* OUTER RIGHT BAR: 100% Pure App-Wide Live Status */}
         <RightStatusSidebar

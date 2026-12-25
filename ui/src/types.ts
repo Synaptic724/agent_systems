@@ -524,3 +524,24 @@ export interface ProviderOverview {
     home_exists: boolean;
   };
 }
+
+export type DocumentKind = "markdown" | "json" | "html" | "code" | "text" | "image" | "binary";
+
+export interface FileReadResponse {
+  ok: boolean;
+  path: string;
+  parent_dir: string;
+  name: string;
+  ext: string;
+  kind: DocumentKind;
+  language: string;
+  size_bytes: number;
+  modified_at: string;
+  line_count: number;
+  truncated: boolean;
+  max_bytes: number;
+  content: string;
+  image_url: string;
+  line_start: number | null;
+  line_end: number | null;
+}

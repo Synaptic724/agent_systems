@@ -1145,7 +1145,7 @@ export function SessionChatPane({
                         ))}
                       </div>
                     )}
-                    {t.text && <MarkdownBody text={t.text} />}
+                    {t.text && <MarkdownBody text={t.text} baseCwd={session.cwd} />}
                   </>
                 )}
               </div>

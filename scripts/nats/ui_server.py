@@ -45,6 +45,7 @@ from pydantic import BaseModel, Field
 import uvicorn
 
 import discover_sessions
+import file_viewer
 import nats_bus
 import pg_store
 import provider_intel
@@ -154,6 +155,12 @@ class SessionPatchRequest(BaseModel):
 
 class OpenNativeRequest(BaseModel):
     mode: str = Field(default="terminal", pattern="^(terminal|desktop)$")
+
+
+class OpenExternalFileRequest(BaseModel):
+    path: str = Field(min_length=1)
+    cwd: str = ""
+    mode: str = Field(default="default", pattern="^(default|reveal)$")
 
 
 class PinCreateRequest(BaseModel):
@@ -497,6 +504,138 @@ async def api_get_local_image(path: str = Query(min_length=1)):
     if not any(target.is_relative_to(r) for r in allowed_roots):
         raise HTTPException(status_code=403, detail="Image path outside allowed upload directories.")
     return FileResponse(str(target))
+
+
+def _collect_allowed_file_roots() -> list[Path]:
+    """Build the current list of allowed workspace roots for the local file viewer."""
+    home = Path.home()
+    roots: list[Path] = [
+        REPO_ROOT,
+        UPLOADS_DIR,
+        AGY_BRAIN_DIR,
+        home / "Desktop",
+        home / "PycharmProjects",
+        home / "Documents",
+        home / "Projects",
+        home / "repos",
+        home / "src",
+    ]
+    try:
+        for sess in store.list_sessions():
+            cwd_str = str(sess.get("cwd") or "").strip()
+            if cwd_str:
+                roots.append(Path(cwd_str))
+    except Exception:
+        # Preserve core roots if Postgres is temporarily unreachable.
+        pass
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for root in roots:
+        try:
+            resolved = root.resolve()
+        except OSError:
+            continue
+        if resolved not in seen:
+            seen.add(resolved)
+            unique.append(resolved)
+    return unique
+
+
+@app.get("/api/files/read")
+async def api_read_local_file(
+    path: str = Query(min_length=1),
+    cwd: str = Query(default=""),
+) -> dict[str, Any]:
+    """Read an authorized local document for the SynapticCommand side viewer."""
+    def _load() -> dict[str, Any]:
+        roots = _collect_allowed_file_roots()
+        target, line_start, line_end = file_viewer.resolve_and_authorize_file(
+            path,
+            allowed_roots=roots,
+            base_cwd=cwd,
+            default_root=REPO_ROOT,
+        )
+        return file_viewer.read_document_payload(
+            target,
+            line_start=line_start,
+            line_end=line_end,
+        )
+
+    try:
+        return await asyncio.to_thread(_load)
+    except file_viewer.FileViewerError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to read file: {exc}") from exc
+
+
+@app.get("/api/files/raw")
+async def api_get_raw_local_image(
+    path: str = Query(min_length=1),
+    cwd: str = Query(default=""),
+):
+    """Serve an authorized local image file for the SynapticCommand side viewer."""
+    def _resolve() -> Path:
+        roots = _collect_allowed_file_roots()
+        target, _, _ = file_viewer.resolve_and_authorize_file(
+            path,
+            allowed_roots=roots,
+            base_cwd=cwd,
+            default_root=REPO_ROOT,
+        )
+        return target
+
+    try:
+        target = await asyncio.to_thread(_resolve)
+    except file_viewer.FileViewerError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    if target.suffix.lower() not in file_viewer.IMAGE_EXTS:
+        raise HTTPException(status_code=400, detail="Raw streaming is limited to image files.")
+    return FileResponse(str(target))
+
+
+@app.post("/api/files/open-external")
+async def api_open_external_file(body: OpenExternalFileRequest) -> dict[str, Any]:
+    """Open an authorized file in the OS default app or reveal it in Explorer."""
+    def _resolve() -> Path:
+        roots = _collect_allowed_file_roots()
+        target, _, _ = file_viewer.resolve_and_authorize_file(
+            body.path,
+            allowed_roots=roots,
+            base_cwd=body.cwd,
+            default_root=REPO_ROOT,
+        )
+        return target
+
+    try:
+        target = await asyncio.to_thread(_resolve)
+    except file_viewer.FileViewerError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    try:
+        if os.name == "nt":
+            if body.mode == "reveal":
+                subprocess.Popen(
+                    ["explorer.exe", f"/select,{target}"],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                os.startfile(str(target))  # type: ignore[attr-defined]
+        else:
+            opener = "open" if sys.platform == "darwin" else "xdg-open"
+            arg = str(target.parent if body.mode == "reveal" else target)
+            subprocess.Popen(
+                [opener, arg],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to launch external app: {exc}") from exc
+
+    return {"ok": True, "path": str(target), "mode": body.mode}
 
 
 # --- Claude Code CLI Auth Status & 1-Click Login ---

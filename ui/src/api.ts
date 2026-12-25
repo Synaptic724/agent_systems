@@ -5,6 +5,7 @@ import type {
   ClaudeAuthStatus,
   ClaudeLiveQuota,
   DiscoveredSession,
+  FileReadResponse,
   GroupNotes,
   HealthResponse,
   HubMessage,
@@ -427,5 +428,18 @@ export const api = {
     jsonFetch<{ ok: boolean; id?: string; seq?: number }>("/api/hub/send", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  readLocalFile: (path: string, cwd = "") => {
+    const qs = new URLSearchParams();
+    qs.set("path", path);
+    if (cwd) qs.set("cwd", cwd);
+    return jsonFetch<FileReadResponse>(`/api/files/read?${qs.toString()}`);
+  },
+
+  openLocalFileExternal: (path: string, mode: "default" | "reveal" = "default", cwd = "") =>
+    jsonFetch<{ ok: boolean; path: string; mode: string }>("/api/files/open-external", {
+      method: "POST",
+      body: JSON.stringify({ path, cwd, mode }),
     }),
 };
