@@ -17,9 +17,83 @@ from urllib.parse import quote, unquote, urlparse
 
 MAX_DOC_READ_BYTES = 1024 * 1024  # 1 MiB safety cap for inline text view
 
+TEXT_DOC_EXTS: frozenset[str] = frozenset(
+    {".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".log", ".csv", ".tsv", ".diff", ".patch"}
+)
+CONFIG_DATA_EXTS: frozenset[str] = frozenset(
+    {".json", ".jsonl", ".jsonc", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".properties"}
+)
+CODE_EXTS: frozenset[str] = frozenset(
+    {
+        ".py",
+        ".pyi",
+        ".ts",
+        ".tsx",
+        ".js",
+        ".jsx",
+        ".mjs",
+        ".cjs",
+        ".html",
+        ".htm",
+        ".css",
+        ".scss",
+        ".less",
+        ".sql",
+        ".ps1",
+        ".psm1",
+        ".psd1",
+        ".cmd",
+        ".bat",
+        ".sh",
+        ".bash",
+        ".zsh",
+        ".rs",
+        ".go",
+        ".java",
+        ".kt",
+        ".c",
+        ".h",
+        ".cpp",
+        ".hpp",
+        ".cs",
+        ".rb",
+        ".php",
+        ".proto",
+        ".graphql",
+        ".gql",
+        ".tf",
+        ".hcl",
+        ".cmake",
+    }
+)
 IMAGE_EXTS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"})
 MARKDOWN_EXTS: frozenset[str] = frozenset({".md", ".mdx", ".markdown"})
 HTML_EXTS: frozenset[str] = frozenset({".html", ".htm"})
+
+VIEWABLE_TEXT_EXTS: frozenset[str] = TEXT_DOC_EXTS | CONFIG_DATA_EXTS | CODE_EXTS
+VIEWABLE_EXTS: frozenset[str] = VIEWABLE_TEXT_EXTS | IMAGE_EXTS
+VIEWABLE_FILENAMES: frozenset[str] = frozenset(
+    {
+        "readme",
+        "license",
+        "changelog",
+        "contributing",
+        "dockerfile",
+        "makefile",
+        "procfile",
+        "justfile",
+        ".gitignore",
+        ".gitattributes",
+        ".editorconfig",
+        ".dockerignore",
+        ".prettierrc",
+        ".eslintrc",
+        ".env.example",
+        ".env.sample",
+        ".env.template",
+        ".env.dist",
+    }
+)
 
 LANGUAGE_BY_EXT: dict[str, str] = {
     ".py": "python",
@@ -32,14 +106,17 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".cjs": "javascript",
     ".json": "json",
     ".jsonl": "jsonl",
+    ".jsonc": "jsonc",
     ".yaml": "yaml",
     ".yml": "yaml",
     ".toml": "toml",
     ".ini": "ini",
     ".cfg": "ini",
     ".conf": "conf",
+    ".properties": "properties",
     ".css": "css",
     ".scss": "scss",
+    ".less": "less",
     ".html": "html",
     ".htm": "html",
     ".xml": "xml",
@@ -47,6 +124,7 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".sql": "sql",
     ".ps1": "powershell",
     ".psm1": "powershell",
+    ".psd1": "powershell",
     ".cmd": "batch",
     ".bat": "batch",
     ".sh": "bash",
@@ -55,6 +133,10 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".md": "markdown",
     ".mdx": "markdown",
     ".markdown": "markdown",
+    ".rst": "rst",
+    ".adoc": "asciidoc",
+    ".diff": "diff",
+    ".patch": "diff",
     ".rs": "rust",
     ".go": "go",
     ".java": "java",
@@ -68,6 +150,10 @@ LANGUAGE_BY_EXT: dict[str, str] = {
     ".php": "php",
     ".proto": "protobuf",
     ".graphql": "graphql",
+    ".gql": "graphql",
+    ".tf": "hcl",
+    ".hcl": "hcl",
+    ".cmake": "cmake",
     ".csv": "csv",
     ".tsv": "tsv",
     ".txt": "text",
@@ -77,11 +163,22 @@ LANGUAGE_BY_EXT: dict[str, str] = {
 LANGUAGE_BY_NAME: dict[str, str] = {
     "dockerfile": "dockerfile",
     "makefile": "makefile",
+    "procfile": "procfile",
+    "justfile": "justfile",
     "license": "text",
     "readme": "text",
+    "changelog": "text",
+    "contributing": "text",
     ".gitignore": "gitignore",
     ".gitattributes": "gitattributes",
+    ".dockerignore": "dockerignore",
     ".editorconfig": "ini",
+    ".prettierrc": "json",
+    ".eslintrc": "json",
+    ".env.example": "ini",
+    ".env.sample": "ini",
+    ".env.template": "ini",
+    ".env.dist": "ini",
 }
 
 BLOCKED_FILENAMES: frozenset[str] = frozenset(
@@ -160,6 +257,20 @@ class FileViewerNotFoundError(FileViewerError):
     """Raised when an authorized local file path does not exist."""
 
     status_code: int = 404
+
+
+class FileViewerUnsupportedTypeError(FileViewerError):
+    """Raised when a file's extension/name is outside the viewable file-type set."""
+
+    status_code: int = 415
+
+
+def is_viewable_file(target: Path) -> bool:
+    """Return ``True`` iff ``target`` matches the allowed viewable file-type set.
+
+    Pure filename/suffix check; performs no I/O.
+    """
+    return target.name.lower() in VIEWABLE_FILENAMES or target.suffix.lower() in VIEWABLE_EXTS
 
 
 @dataclass(frozen=True)
@@ -288,6 +399,7 @@ def resolve_and_authorize_file(
     allowed_roots: Sequence[Path],
     base_cwd: str = "",
     default_root: Optional[Path] = None,
+    require_viewable: bool = False,
 ) -> tuple[Path, Optional[int], Optional[int]]:
     """Resolve ``raw_ref`` to a real file and enforce secret + allowed-root guards.
 
@@ -304,6 +416,10 @@ def resolve_and_authorize_file(
     default_root:
         Optional fallback directory (e.g., repository root) used when resolving
         relative paths not found under ``base_cwd``.
+    require_viewable:
+        When ``True``, reject files whose extension/name is not in
+        ``VIEWABLE_EXTS`` or ``VIEWABLE_FILENAMES`` with HTTP 415 before any
+        file bytes are read.
 
     Returns
     -------
@@ -318,6 +434,9 @@ def resolve_and_authorize_file(
         If the resolved path is blocked as a secret or outside ``allowed_roots``.
     FileViewerNotFoundError
         If the resolved authorized path does not exist on disk.
+    FileViewerUnsupportedTypeError
+        If ``require_viewable`` is ``True`` and the file type is not in the
+        allowlisted viewer set.
     """
     parsed = parse_file_reference(raw_ref)
     resolved_roots = [r.resolve() for r in allowed_roots]
@@ -355,6 +474,12 @@ def resolve_and_authorize_file(
         raise FileViewerNotFoundError(f"File not found: {target}")
     if not target.is_file():
         raise FileViewerBadRequestError(f"Path is not a regular file: {target}")
+
+    if require_viewable and not is_viewable_file(target):
+        ext_label = target.suffix.lower() or "(no extension)"
+        raise FileViewerUnsupportedTypeError(
+            f"File type '{ext_label}' is not in the supported viewer file-type set."
+        )
 
     return target, parsed.line_start, parsed.line_end
 

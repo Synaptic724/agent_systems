@@ -37,6 +37,7 @@ import { ProviderSettingsModal } from "./components/ProviderSettingsModal";
 import { RightStatusSidebar } from "./components/RightStatusSidebar";
 import { SettingsModal } from "./components/SettingsModal";
 import { FileViewerProvider } from "./fileViewerContext";
+import { isViewableFileHref } from "./fileViewerTypes";
 
 declare global {
   interface Window {
@@ -219,7 +220,7 @@ export default function App() {
   const handleOpenFileInViewer = useCallback(
     (rawHref: string, baseCwd = "") => {
       const cleaned = rawHref.trim();
-      if (!cleaned) return;
+      if (!cleaned || !isViewableFileHref(cleaned)) return;
       const lowerCleaned = cleaned.toLowerCase();
       const tempId = `doc:${lowerCleaned}`;
       const existing = openDocTabsRef.current.find(

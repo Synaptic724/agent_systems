@@ -554,6 +554,7 @@ async def api_read_local_file(
             allowed_roots=roots,
             base_cwd=cwd,
             default_root=REPO_ROOT,
+            require_viewable=True,
         )
         return file_viewer.read_document_payload(
             target,

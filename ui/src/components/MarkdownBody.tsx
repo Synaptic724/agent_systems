@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { Check, Copy, FileText } from "lucide-react";
 import { useFileViewer } from "../fileViewerContext";
+import { isViewableFileHref } from "../fileViewerTypes";
 
 interface Props {
   text: string;
@@ -76,13 +77,8 @@ function isDangerousHref(href: string): boolean {
   return /^(javascript|vbscript|data):/i.test(href.trim());
 }
 
-function isLocalFileHref(href: string): boolean {
-  const trimmed = href.trim();
-  if (!trimmed) return false;
-  if (trimmed.startsWith("#")) return false;
-  if (/^(https?|mailto|tel|conversation):/i.test(trimmed)) return false;
-  if (isDangerousHref(trimmed)) return false;
-  return true;
+function isViewableLocalLink(href: string): boolean {
+  return isViewableFileHref(href);
 }
 
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
@@ -150,7 +146,7 @@ function renderInline(
       const href = match[5].trim();
       if (isDangerousHref(href)) {
         nodes.push(<span key={key}>{label}</span>);
-      } else if (openFile && isLocalFileHref(href)) {
+      } else if (openFile && isViewableLocalLink(href)) {
         nodes.push(
           <a
             className="md-link md-file-link"
@@ -171,6 +167,16 @@ function renderInline(
           <a className="md-link" key={key} href={href} target="_blank" rel="noreferrer">
             {renderLinkLabel(label)}
           </a>
+        );
+      } else if (/^file:\/\//i.test(href)) {
+        nodes.push(
+          <span
+            className="md-inline-code"
+            key={key}
+            title={`Not in supported side-viewer file-type set: ${href}`}
+          >
+            {renderLinkLabel(label)}
+          </span>
         );
       } else {
         nodes.push(
@@ -195,7 +201,7 @@ function renderInline(
       nodes.push(<del key={key}>{match[8].slice(2, -2)}</del>);
     } else if (match[9]) {
       const rawUrl = match[9];
-      if (openFile && rawUrl.toLowerCase().startsWith("file:///")) {
+      if (openFile && rawUrl.toLowerCase().startsWith("file:///") && isViewableLocalLink(rawUrl)) {
         nodes.push(
           <a
             className="md-link md-file-link"
@@ -210,6 +216,16 @@ function renderInline(
             <FileText size={11} className="md-file-link-icon" />
             <span>{rawUrl}</span>
           </a>
+        );
+      } else if (rawUrl.toLowerCase().startsWith("file:///")) {
+        nodes.push(
+          <span
+            className="md-inline-code"
+            key={key}
+            title={`Not in supported side-viewer file-type set: ${rawUrl}`}
+          >
+            {rawUrl}
+          </span>
         );
       } else {
         nodes.push(

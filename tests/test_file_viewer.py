@@ -127,7 +127,7 @@ class TestFileViewer(unittest.TestCase):
             self.assertEqual(len(big_payload["content"]), 50)
             self.assertEqual(big_payload["size_bytes"], 200)
 
-            bin_file = root / "blob.dat"
+            bin_file = root / "blob.txt"
             bin_file.write_bytes(b"\x89PNG\x00\x00\x00binary")
             bin_payload = file_viewer.read_document_payload(bin_file)
             self.assertEqual(bin_payload["kind"], "binary")
@@ -139,6 +139,29 @@ class TestFileViewer(unittest.TestCase):
             self.assertEqual(svg_payload["kind"], "image")
             self.assertEqual(svg_payload["content"], "<svg></svg>")
             self.assertIn("/api/files/raw?path=", svg_payload["image_url"])
+
+    def test_require_viewable_enforces_file_type_set(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for allowed_name in ("README.md", "script.py", "config.json", "Dockerfile", ".env.example"):
+                p = root / allowed_name
+                p.write_text("ok\n", encoding="utf-8")
+                resolved, _, _ = file_viewer.resolve_and_authorize_file(
+                    str(p),
+                    allowed_roots=[root],
+                    require_viewable=True,
+                )
+                self.assertEqual(resolved, p.resolve())
+
+            for blocked_name in ("archive.zip", "report.pdf", "installer.exe", "blob.dat", "sheet.xlsx"):
+                p = root / blocked_name
+                p.write_bytes(b"data")
+                with self.assertRaises(file_viewer.FileViewerUnsupportedTypeError, msg=blocked_name):
+                    file_viewer.resolve_and_authorize_file(
+                        str(p),
+                        allowed_roots=[root],
+                        require_viewable=True,
+                    )
 
 
 if __name__ == "__main__":
