@@ -26,6 +26,7 @@
 
   --green: #228b4e;
   --green-soft: rgba(34, 139, 78, 0.14);
+  --yellow: #d4a106;
   --amber: #b86e00;
   --amber-soft: rgba(184, 110, 0, 0.14);
   --red: #c23934;
@@ -62,6 +63,7 @@
 
   --green: #46c37b;
   --green-soft: rgba(70, 195, 123, 0.16);
+  --yellow: #eab308;
   --amber: #e6a941;
   --amber-soft: rgba(230, 169, 65, 0.16);
   --red: #eb6660;
@@ -2608,27 +2610,53 @@ textarea {
 }
 
 .ctx-mini-bar {
-  width: 28px;
-  height: 5px;
+  display: inline-flex;
+  align-items: center;
+  width: 38px;
+  height: 6px;
   border-radius: 999px;
-  background: var(--border);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
   overflow: hidden;
-  display: inline-block;
+  flex-shrink: 0;
 }
 
 .ctx-mini-fill {
+  display: block;
   height: 100%;
   border-radius: 999px;
   background: var(--green);
-  transition: width 0.2s ease;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.ctx-mini-fill.ok {
+  background: var(--green);
 }
 
 .ctx-mini-fill.warn {
-  background: var(--amber);
+  background: var(--yellow);
 }
 
 .ctx-mini-fill.err {
   background: var(--red);
+}
+
+.ctx-pct-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.ctx-pct-label.ok {
+  color: var(--green);
+}
+
+.ctx-pct-label.warn {
+  color: var(--yellow);
+}
+
+.ctx-pct-label.err {
+  color: var(--red);
 }
 
 .composer-popover {
@@ -2661,11 +2689,12 @@ textarea {
 }
 
 .ctx-bar-track {
+  position: relative;
   width: 100%;
-  height: 8px;
+  height: 9px;
   border-radius: 999px;
   background: var(--bg-subtle);
-  border: 1px solid var(--border);
+  border: 1px solid var(--border-strong);
   overflow: hidden;
 }
 
@@ -2673,15 +2702,28 @@ textarea {
   height: 100%;
   border-radius: 999px;
   background: var(--green);
-  transition: width 0.25s ease;
+  transition: width 0.25s ease, background-color 0.2s ease;
+}
+
+.ctx-bar-fill.ok {
+  background: var(--green);
 }
 
 .ctx-bar-fill.warn {
-  background: var(--amber);
+  background: var(--yellow);
 }
 
 .ctx-bar-fill.err {
   background: var(--red);
+}
+
+.ctx-bar-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.22);
+  pointer-events: none;
 }
 
 .ctx-grid {

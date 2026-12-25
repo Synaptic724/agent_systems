@@ -2200,7 +2200,8 @@ export function AgentWatch({
                     const activeEffort =
                       selectedSession.effort || ctx?.effective_effort || ctx?.inferred_effort || "";
                     const ctxPct = ctx?.available ? ctx.context_percent : 0;
-                    const ctxColorClass = ctxPct >= 90 ? "err" : ctxPct >= 75 ? "warn" : "";
+                    const ctxFillPct = ctxPct > 0 ? Math.max(3, Math.min(100, ctxPct)) : 0;
+                    const ctxColorClass = ctxPct >= 90 ? "err" : ctxPct >= 70 ? "warn" : "ok";
                     const catalogForRuntime =
                       selectedSession.runtime === "claude"
                         ? modelsCatalog?.claude
@@ -2347,16 +2348,10 @@ export function AgentWatch({
                                 <span className="ctx-mini-bar">
                                   <span
                                     className={`ctx-mini-fill ${ctxColorClass}`}
-                                    style={{ width: `${Math.min(100, ctxPct)}%` }}
+                                    style={{ width: `${ctxFillPct}%` }}
                                   />
                                 </span>
-                                <span
-                                  style={{
-                                    fontFamily: "var(--font-mono)",
-                                    fontSize: 10.5,
-                                    color: "var(--text-muted)",
-                                  }}
-                                >
+                                <span className={`ctx-pct-label ${ctxColorClass}`}>
                                   {ctxPct.toFixed(0)}%
                                 </span>
                               </>
@@ -2400,13 +2395,17 @@ export function AgentWatch({
                                       ? `${ctx.context_used.toLocaleString()} / ${ctx.context_limit.toLocaleString()}`
                                       : `0 / ${(ctx?.context_limit || 1_000_000).toLocaleString()}`}
                                   </span>
-                                  <strong>{ctx?.available ? `${ctx.context_percent.toFixed(1)}%` : "—"}</strong>
+                                  <strong className={`ctx-pct-label ${ctxColorClass}`}>
+                                    {ctx?.available ? `${ctx.context_percent.toFixed(1)}%` : "—"}
+                                  </strong>
                                 </div>
                                 <div className="ctx-bar-track">
                                   <div
                                     className={`ctx-bar-fill ${ctxColorClass}`}
-                                    style={{ width: `${Math.min(100, ctxPct)}%` }}
+                                    style={{ width: `${ctxFillPct}%` }}
                                   />
+                                  <span className="ctx-bar-tick" style={{ left: "70%" }} title="70% yellow threshold" />
+                                  <span className="ctx-bar-tick" style={{ left: "90%" }} title="90% red threshold" />
                                 </div>
                               </div>
 
