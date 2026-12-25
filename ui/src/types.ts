@@ -20,6 +20,7 @@ export const DEFAULT_PROVIDER_BILLING: ProviderBillingConfig = {
 };
 export type ChatFontFamily = "sans" | "mono" | "serif";
 export type ChatFontSize = "sm" | "md" | "lg" | "xl";
+export type ChatWidthMode = "standard" | "wide" | "full" | "custom";
 export type HistoryTimeUnit = "minutes" | "hours" | "days";
 
 export type LeftRailItemId = "agentwatch" | "messagehub" | "refresh";
@@ -73,6 +74,9 @@ export interface ChatSettings {
   ignoreOlderUnit?: HistoryTimeUnit;
   fontFamily: ChatFontFamily;
   fontSize: ChatFontSize;
+  chatWidthMode?: ChatWidthMode;
+  chatWidthPx?: number;
+  chatHorizontalScroll?: boolean;
   notificationsEnabled: boolean;
 }
 
@@ -88,6 +92,9 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   ignoreOlderUnit: "days",
   fontFamily: "sans",
   fontSize: "md",
+  chatWidthMode: "wide",
+  chatWidthPx: 1200,
+  chatHorizontalScroll: false,
   notificationsEnabled: false,
 };
 

@@ -143,11 +143,22 @@ export function AgentWatch({
   const [editEffort, setEditEffort] = useState("");
   const [editSaving, setEditSaving] = useState(false);
 
-  // Inner sidebar, sorting, split view, group notes, drag-and-drop
+  // Inner sidebar, sorting, split view, group notes, drag-and-drop & resizable dividers
   const [innerSidebarOpen, setInnerSidebarOpen] = useState<boolean>(() => {
     const raw = window.localStorage.getItem("agentcommand.aw_sidebar_open");
     return raw === "false" ? false : true;
   });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const raw = Number(window.localStorage.getItem("agentcommand.aw_sidebar_width") || "295");
+    return Number.isFinite(raw) && raw >= 200 && raw <= 500 ? raw : 295;
+  });
+  const [resizingSidebar, setResizingSidebar] = useState(false);
+  const [splitLeftPct, setSplitLeftPct] = useState<number>(() => {
+    const raw = Number(window.localStorage.getItem("agentcommand.aw_split_pct") || "50");
+    return Number.isFinite(raw) && raw >= 25 && raw <= 75 ? raw : 50;
+  });
+  const [resizingSplit, setResizingSplit] = useState(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [sessionSort, setSessionSort] = useState<SessionSortMode>(() => {
     const raw = window.localStorage.getItem("agentcommand.aw_session_sort");
     return raw === "alpha" || raw === "runtime" ? raw : "recent";
@@ -176,6 +187,51 @@ export function AgentWatch({
   useEffect(() => {
     window.localStorage.setItem("agentcommand.aw_sidebar_open", String(innerSidebarOpen));
   }, [innerSidebarOpen]);
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.aw_sidebar_width", String(sidebarWidth));
+  }, [sidebarWidth]);
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.aw_split_pct", String(splitLeftPct));
+  }, [splitLeftPct]);
+
+  const startResizeSidebar = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    setResizingSidebar(true);
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(200, Math.min(500, Math.round(startW + (ev.clientX - startX))));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      setResizingSidebar(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startResizeSplit = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const container = splitContainerRef.current;
+    if (!container) return;
+    setResizingSplit(true);
+    const rect = container.getBoundingClientRect();
+    const onMove = (ev: MouseEvent) => {
+      const pct = Math.max(25, Math.min(75, ((ev.clientX - rect.left) / rect.width) * 100));
+      setSplitLeftPct(Math.round(pct * 10) / 10);
+    };
+    const onUp = () => {
+      setResizingSplit(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     window.localStorage.setItem("agentcommand.aw_session_sort", sessionSort);
@@ -1433,7 +1489,15 @@ export function AgentWatch({
     <div className="workspace">
       {/* Inner Left Sidebar: Collapsible & Sortable Session Groups */}
       {innerSidebarOpen ? (
-        <aside className="sidebar">
+        <aside
+          className={`sidebar ${resizingSidebar ? "resizing" : ""}`}
+          style={{ width: sidebarWidth }}
+        >
+          <div
+            className="sidebar-resize-handle"
+            onMouseDown={startResizeSidebar}
+            title="Drag to resize session sidebar"
+          />
           <div className="sidebar-header">
             <span className="sidebar-title">Session Groups</span>
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
@@ -1808,33 +1872,55 @@ export function AgentWatch({
 
       {/* Main Chat Pane + Optional Equal-Feature Split View + Group Scratchpad */}
       <div className="workspace-panes">
-        <div className={splitSession ? "split-panes-grid" : "workspace-panes"}>
-          {selectedSession ? (
-            renderChatPane(selectedSession, false)
-          ) : (
-            <main className="main-pane">
-              <div className="empty-state">
-                <h3>AgentWatch</h3>
-                <p>
-                  Start a brand-new Antigravity or Claude Code chat (lands in Unsorted Chats ready
-                  to drag into any group), or bind an existing session ID.
-                </p>
-                <div style={{ display: "flex", gap: 8 }}>
-                  <button className="btn btn-primary" onClick={() => openNewSessionModal("agy")}>
-                    <Plus size={14} />
-                    New Session
-                  </button>
-                  <button className="btn" onClick={openBindModal}>
-                    <Link2 size={14} />
-                    Bind Existing ID
-                  </button>
+        {splitSession ? (
+          <div
+            ref={splitContainerRef}
+            className={`split-panes-grid ${resizingSplit ? "resizing" : ""}`}
+          >
+            <div className="split-pane-slot" style={{ flex: `0 0 ${splitLeftPct}%` }}>
+              {selectedSession ? (
+                renderChatPane(selectedSession, false)
+              ) : (
+                <main className="main-pane" />
+              )}
+            </div>
+            <div
+              className="split-pane-divider"
+              onMouseDown={startResizeSplit}
+              onDoubleClick={() => setSplitLeftPct(50)}
+              title="Drag to resize split panes (double-click to reset 50/50)"
+            />
+            <div className="split-pane-slot" style={{ flex: "1 1 0%" }}>
+              {renderChatPane(splitSession, true)}
+            </div>
+          </div>
+        ) : (
+          <div className="workspace-panes">
+            {selectedSession ? (
+              renderChatPane(selectedSession, false)
+            ) : (
+              <main className="main-pane">
+                <div className="empty-state">
+                  <h3>AgentWatch</h3>
+                  <p>
+                    Start a brand-new Antigravity or Claude Code chat (lands in Unsorted Chats ready
+                    to drag into any group), or bind an existing session ID.
+                  </p>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <button className="btn btn-primary" onClick={() => openNewSessionModal("agy")}>
+                      <Plus size={14} />
+                      New Session
+                    </button>
+                    <button className="btn" onClick={openBindModal}>
+                      <Link2 size={14} />
+                      Bind Existing ID
+                    </button>
+                  </div>
                 </div>
-              </div>
-            </main>
-          )}
-
-          {splitSession && renderChatPane(splitSession, true)}
-        </div>
+              </main>
+            )}
+          </div>
+        )}
 
         {notesGroup && (
           <GroupScratchpad

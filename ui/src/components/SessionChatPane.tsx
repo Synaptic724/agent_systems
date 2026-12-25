@@ -19,6 +19,7 @@ import {
   KeyRound,
   ListEnd,
   MoreHorizontal,
+  MoveHorizontal,
   Navigation,
   NotebookPen,
   Pause,
@@ -44,6 +45,13 @@ import {
 } from "../historyTime";
 import { requestNotificationPermission } from "../notify";
 import { HistoryFilterControls } from "./HistoryFilterControls";
+import {
+  ChatWidthControls,
+  formatChatWidthLabel,
+  getChatLayoutStyle,
+  nextChatWidthMode,
+  resolveChatWidthMode,
+} from "./ChatWidthControls";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type {
@@ -610,7 +618,7 @@ export function SessionChatPane({
   ];
 
   return (
-    <main className="main-pane">
+    <main className="main-pane" style={getChatLayoutStyle(chatSettings)}>
       {/* Header */}
       <div className="pane-header">
         <div className="pane-header-info">
@@ -733,6 +741,31 @@ export function SessionChatPane({
           >
             <NotebookPen size={15} />
             <span className="hdr-btn-text">Notes</span>
+          </button>
+
+          <button
+            className={`btn hdr-btn hdr-btn-icon ${
+              resolveChatWidthMode(chatSettings) === "full" || chatSettings.chatHorizontalScroll
+                ? "btn-primary"
+                : ""
+            }`}
+            onClick={() => {
+              const cur = resolveChatWidthMode(chatSettings);
+              const next = nextChatWidthMode(cur);
+              handleChatSettingsPatch({
+                chatWidthMode: next,
+                ...(next === "standard"
+                  ? { chatWidthPx: 880 }
+                  : next === "wide"
+                  ? { chatWidthPx: 1240 }
+                  : {}),
+              });
+            }}
+            title={`Chat width: ${formatChatWidthLabel(chatSettings)}${
+              chatSettings.chatHorizontalScroll ? " (H-Scroll ON)" : ""
+            } — click to cycle 880px / Wide / Full`}
+          >
+            <MoveHorizontal size={15} />
           </button>
 
           <button
@@ -982,7 +1015,11 @@ export function SessionChatPane({
       <div
         className={`messages-container chat-font-${chatSettings.fontFamily} chat-size-${chatSettings.fontSize}`}
       >
-        <div className="messages-scroll" ref={scrollRef} onScroll={handleScrollMessages}>
+        <div
+          className={`messages-scroll ${chatSettings.chatHorizontalScroll ? "hscroll-enabled" : ""}`}
+          ref={scrollRef}
+          onScroll={handleScrollMessages}
+        >
           {error && <div className="inline-error">{error}</div>}
           {isLoading && turns.length === 0 && (
             <div style={{ textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
@@ -1832,6 +1869,11 @@ export function SessionChatPane({
                         ))}
                       </div>
                     </div>
+
+                    <ChatWidthControls
+                      chatSettings={chatSettings}
+                      onChange={handleChatSettingsPatch}
+                    />
 
                     <div className="chat-opt-row">
                       <span className="chat-opt-label">Desktop Alerts</span>

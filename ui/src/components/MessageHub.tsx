@@ -15,6 +15,7 @@ import {
   History,
   ImagePlus,
   Inbox,
+  MoveHorizontal,
   Plus,
   Quote,
   Radio,
@@ -35,6 +36,13 @@ import {
 } from "../historyTime";
 import { requestNotificationPermission, sendDesktopNotification } from "../notify";
 import { HistoryFilterControls } from "./HistoryFilterControls";
+import {
+  ChatWidthControls,
+  formatChatWidthLabel,
+  getChatLayoutStyle,
+  nextChatWidthMode,
+  resolveChatWidthMode,
+} from "./ChatWidthControls";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type { FocusDmPayload } from "../App";
@@ -152,15 +160,42 @@ export function MessageHub({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
 
-  // Inner sidebar collapse (mirrors AgentWatch)
+  // Inner sidebar collapse & resizable width (mirrors AgentWatch)
   const [innerSidebarOpen, setInnerSidebarOpen] = useState<boolean>(() => {
     const raw = window.localStorage.getItem("agentcommand.mh_sidebar_open");
     return raw === "false" ? false : true;
   });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    const raw = Number(window.localStorage.getItem("agentcommand.mh_sidebar_width") || "295");
+    return Number.isFinite(raw) && raw >= 200 && raw <= 480 ? raw : 295;
+  });
+  const [resizingSidebar, setResizingSidebar] = useState(false);
 
   useEffect(() => {
     window.localStorage.setItem("agentcommand.mh_sidebar_open", String(innerSidebarOpen));
   }, [innerSidebarOpen]);
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.mh_sidebar_width", String(sidebarWidth));
+  }, [sidebarWidth]);
+
+  const startResizeSidebar = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    setResizingSidebar(true);
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.max(200, Math.min(480, Math.round(startW + (ev.clientX - startX))));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      setResizingSidebar(false);
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   // Search, Pins, Collapse/Hide age filters, Copy, Scroll/Latest, Popovers
   const [showSearch, setShowSearch] = useState(false);
@@ -753,7 +788,15 @@ export function MessageHub({
     <div className="workspace">
       {/* Inner Left Sidebar: Collapsible Rooms & 15m Active Agents (mirrors AgentWatch) */}
       {innerSidebarOpen ? (
-        <aside className="sidebar">
+        <aside
+          className={`sidebar ${resizingSidebar ? "resizing" : ""}`}
+          style={{ width: sidebarWidth }}
+        >
+          <div
+            className="sidebar-resize-handle"
+            onMouseDown={startResizeSidebar}
+            title="Drag to resize sidebar"
+          />
           <div className="sidebar-header">
             <span className="sidebar-title">NATS MessageHub</span>
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
@@ -948,7 +991,7 @@ export function MessageHub({
       )}
 
       {/* Main MessageHub Feed */}
-      <main className="main-pane">
+      <main className="main-pane" style={getChatLayoutStyle(chatSettings)}>
         <div className="pane-header">
           <div className="pane-header-info">
             <div className="pane-title-row">
@@ -971,6 +1014,30 @@ export function MessageHub({
           </div>
 
           <div className="pane-actions pane-actions-lg">
+            <button
+              className={`btn hdr-btn hdr-btn-icon ${
+                resolveChatWidthMode(chatSettings) === "full" || chatSettings.chatHorizontalScroll
+                  ? "btn-primary"
+                  : ""
+              }`}
+              onClick={() => {
+                const cur = resolveChatWidthMode(chatSettings);
+                const next = nextChatWidthMode(cur);
+                updateChatSettings({
+                  chatWidthMode: next,
+                  ...(next === "standard"
+                    ? { chatWidthPx: 880 }
+                    : next === "wide"
+                    ? { chatWidthPx: 1240 }
+                    : {}),
+                });
+              }}
+              title={`Chat width: ${formatChatWidthLabel(chatSettings)}${
+                chatSettings.chatHorizontalScroll ? " (H-Scroll ON)" : ""
+              } — click to cycle 880px / Wide / Full`}
+            >
+              <MoveHorizontal size={15} />
+            </button>
             <button
               className={`btn hdr-btn hdr-btn-icon ${showSearch ? "btn-primary" : ""}`}
               onClick={() => {
@@ -1068,7 +1135,11 @@ export function MessageHub({
         <div
           className={`messages-container chat-font-${chatSettings.fontFamily} chat-size-${chatSettings.fontSize}`}
         >
-          <div className="messages-scroll" ref={scrollRef} onScroll={handleScrollMessages}>
+          <div
+            className={`messages-scroll ${chatSettings.chatHorizontalScroll ? "hscroll-enabled" : ""}`}
+            ref={scrollRef}
+            onScroll={handleScrollMessages}
+          >
             {error && <div className="inline-error">{error}</div>}
 
             {(hiddenCount > 0 || autoCollapsedCount > 0 || historyMode !== "filtered") &&
@@ -1539,6 +1610,11 @@ export function MessageHub({
                           ))}
                         </div>
                       </div>
+
+                      <ChatWidthControls
+                        chatSettings={chatSettings}
+                        onChange={updateChatSettings}
+                      />
 
                       <div className="chat-opt-row">
                         <span className="chat-opt-label">Desktop Alerts</span>

@@ -1,5 +1,6 @@
 import { Bell, Monitor, Moon, Settings, Sun, X } from "lucide-react";
 import { requestNotificationPermission } from "../notify";
+import { ChatWidthControls } from "./ChatWidthControls";
 import { HistoryFilterControls } from "./HistoryFilterControls";
 import type { ChatFontFamily, ChatFontSize, ChatSettings, ThemeMode } from "../types";
 
@@ -110,6 +111,12 @@ export function SettingsModal({
               </div>
             </div>
           </div>
+
+          {/* Chat Width & Horizontal Scroll */}
+          <ChatWidthControls
+            chatSettings={chatSettings}
+            onChange={onChatSettingsChange}
+          />
 
           {/* Message History Filter */}
           <HistoryFilterControls
