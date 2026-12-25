@@ -18,11 +18,11 @@ agent_systems/
 │   └── init.sql                               # Postgres v2 schema: agents, rooms, room_members, agent_messages
 ├── docs/
 │   └── nats-architecture.md                   # Complete schema, subject layout, and security notes
-├── ui/                                        # React + TypeScript (Vite) AgentCommand UI (AgentWatch + MessageHub)
+├── ui/                                        # React + TypeScript (Vite) SynapticCommand UI (AgentWatch + MessageHub)
 ├── desktop/                                   # Optional Electron native desktop wrapper (hooks into Python backend)
-├── Launch-AgentCommand.cmd                    # 1-click desktop app launcher (auto-starts backend if needed)
+├── Launch-SynapticCommand.cmd                 # 1-click desktop app launcher (auto-starts Python 3.14.11t backend if needed)
 └── scripts/nats/
-    ├── ui_server.py                           # Python 3.14.11 FastAPI + SSE backend (http://127.0.0.1:8765)
+    ├── ui_server.py                           # Python 3.14.11t free-threaded FastAPI + SSE backend (http://127.0.0.1:8765)
     ├── discover_sessions.py                   # Fast agy + claude binary & session discovery + transcript reader
     ├── session_bridge.py                      # Async Start/Stop/stream-json turn runner per session_id
     ├── register_agent.py                      # 1-command self-serve onboarding for any new agent
@@ -34,11 +34,11 @@ agent_systems/
     └── mailbox_client.py                      # Health/status client for existing foundry-mailbox-tools-1
 ```
 
-## Launch AgentCommand (Desktop App OR Browser — Both Supported)
+## Launch SynapticCommand (Desktop App OR Browser — Both Supported)
 
-- **Option 1 — Native Desktop App** (hooks into `127.0.0.1:8765`, auto-starts Python `3.14.11` backend if not already running, opens **MessageHub** as a real separate OS window with `Ctrl+2` or the pop-out button):
+- **Option 1 — Native Desktop App** (hooks into `127.0.0.1:8765`, auto-starts Python `3.14.11t` backend if not already running, opens **MessageHub** as a real separate OS window with `Ctrl+2`):
   ```powershell
-  .\Launch-AgentCommand.cmd
+  .\Launch-SynapticCommand.cmd
   # or: npm --prefix desktop start
   ```
 - **Option 2 — Browser Web UI** (same Python `3.14.11` backend + Postgres `agent_command` schema):

@@ -53,8 +53,8 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 if ($ready) {
-    Write-Host 'AgentCommand Python 3.14.11t (free-threaded) backend restarted on http://127.0.0.1:8765 (/api/models OK).' -ForegroundColor Green
-    Write-Host 'Press Ctrl+R inside AgentCommand to reload.' -ForegroundColor Cyan
+    Write-Host 'SynapticCommand Python 3.14.11t (free-threaded) backend restarted on http://127.0.0.1:8765 (/api/models OK).' -ForegroundColor Green
+    Write-Host 'Press Ctrl+R inside SynapticCommand to reload.' -ForegroundColor Cyan
 } else {
     Write-Host 'Backend launched, but /api/models did not respond within 15s.' -ForegroundColor Yellow
     exit 1

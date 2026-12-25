@@ -35,7 +35,7 @@ export function SettingsModal({
         <div className="modal-header">
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <Settings size={15} />
-            <h3>AgentCommand Settings</h3>
+            <h3>SynapticCommand Settings</h3>
           </div>
           <button className="btn btn-ghost btn-icon" onClick={onClose}>
             <X size={16} />

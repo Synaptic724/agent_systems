@@ -1783,7 +1783,7 @@ export function ProviderSettingsModal({
                   <div className="provider-footnote">
                     Unsloth Studio exposes local fine-tuned &amp; GGUF models over an
                     OpenAI-compatible endpoint (and supports <code>unsloth start</code> /{" "}
-                    <code>unsloth mcp</code>), letting OpenCode or AgentCommand target your local
+                    <code>unsloth mcp</code>), letting OpenCode or SynapticCommand target your local
                     GPU models directly.
                   </div>
                 </section>

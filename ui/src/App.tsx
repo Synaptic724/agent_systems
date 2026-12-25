@@ -323,8 +323,8 @@ export default function App() {
     const badge = view === "agentwatch" && unreadHubCount > 0 ? `(${unreadHubCount}) ` : "";
     document.title =
       view === "messagehub"
-        ? "MessageHub — AgentCommand"
-        : `${badge}AgentWatch — AgentCommand`;
+        ? "MessageHub — SynapticCommand"
+        : `${badge}AgentWatch — SynapticCommand`;
   }, [view, unreadHubCount]);
 
   useEffect(() => {
@@ -616,7 +616,7 @@ export default function App() {
             <div className="left-nav-header">
               <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                 <span className="brand-mark-sm">AC</span>
-                <span className="left-nav-brand">AgentCommand</span>
+                <span className="left-nav-brand">SynapticCommand</span>
               </div>
               <button
                 className="btn btn-ghost btn-icon"
@@ -703,7 +703,7 @@ export default function App() {
                 className="left-nav-btn"
                 style={{ opacity: 0.88 }}
                 onClick={() => setShowSettingsModal(true)}
-                title="AgentCommand Settings (Theme, Font, Message History Filter, Alerts)"
+                title="SynapticCommand Settings (Theme, Font, Message History Filter, Alerts)"
               >
                 <span className="left-nav-btn-left">
                   <Settings size={15} />

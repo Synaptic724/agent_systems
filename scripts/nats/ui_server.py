@@ -8,7 +8,7 @@
 #   "pg8000>=1.31.0",
 # ]
 # ///
-"""FastAPI + SSE backend for AgentCommand (AgentWatch + MessageHub).
+"""FastAPI + SSE backend for SynapticCommand (AgentWatch + MessageHub).
 
 Runs natively on free-threaded Python 3.14.11t (``GIL_ENABLED=False``) using
 pure-Python ``pg8000`` and stdlib ``ctypes`` Windows Credential Manager access.
@@ -101,7 +101,7 @@ def _get_cached_discovery(max_age_seconds: float = 20.0) -> dict[str, Any]:
     _discover_cache["data"] = data
     return data
 
-app = FastAPI(title="AgentCommand", version="1.0.0")
+app = FastAPI(title="SynapticCommand", version="1.0.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -1198,7 +1198,7 @@ if UI_DIST_DIR.exists():
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run AgentCommand backend + UI server.")
+    parser = argparse.ArgumentParser(description="Run SynapticCommand backend + UI server.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()

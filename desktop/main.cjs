@@ -148,7 +148,7 @@ function createWindow(view, bounds) {
     height: bounds.height,
     minWidth: 780,
     minHeight: 540,
-    title: isHub ? "MessageHub — AgentCommand" : "AgentWatch — AgentCommand",
+    title: isHub ? "MessageHub — SynapticCommand" : "AgentWatch — SynapticCommand",
     backgroundColor: pal.bg,
     autoHideMenuBar: true,
     webPreferences: {
@@ -221,7 +221,7 @@ function openMainWindow() {
 function buildAppMenu() {
   const template = [
     {
-      label: "AgentCommand",
+      label: "SynapticCommand",
       submenu: [
         { label: "AgentWatch Window", accelerator: "CmdOrCtrl+1", click: openMainWindow },
         { label: "Open MessageHub Window", accelerator: "CmdOrCtrl+2", click: openOrFocusMessageHub },
