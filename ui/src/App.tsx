@@ -4,13 +4,10 @@ import {
   ChevronLeft,
   ChevronRight,
   MessageSquare,
-  Monitor,
-  Moon,
   RefreshCw,
   RotateCcw,
   Settings,
   SlidersHorizontal,
-  Sun,
   Terminal,
 } from "lucide-react";
 import { api } from "./api";
@@ -253,11 +250,6 @@ export default function App() {
   const handleThemeChange = (next: ThemeMode) => {
     setThemeMode(next);
     api.setThemePreference(next).catch(() => {});
-  };
-
-  const cycleTheme = () => {
-    const order: ThemeMode[] = ["system", "dark", "light"];
-    handleThemeChange(order[(order.indexOf(themeMode) + 1) % order.length]);
   };
 
   const handleChatSettingsChange = useCallback((patch: Partial<ChatSettings>) => {
@@ -509,7 +501,7 @@ export default function App() {
               <button
                 ref={leftCustomizeBtnRef}
                 className={`left-nav-btn ${showLeftCustomize ? "active" : ""}`}
-                style={{ opacity: 0.78, marginTop: 4 }}
+                style={{ opacity: 0.82, marginTop: 4 }}
                 onClick={toggleLeftCustomize}
                 title="Add or remove items on this bar"
               >
@@ -518,36 +510,11 @@ export default function App() {
                   <span>Customize</span>
                 </span>
               </button>
-            </div>
-
-            {/* Bottom-Left: Theme + Settings */}
-            <div className="left-nav-footer">
-              <div className="left-nav-theme-row" role="group" aria-label="Theme">
-                <button
-                  className={`left-theme-pill ${themeMode === "system" ? "active" : ""}`}
-                  onClick={() => handleThemeChange("system")}
-                  title="System theme"
-                >
-                  <Monitor size={12} />
-                </button>
-                <button
-                  className={`left-theme-pill ${themeMode === "dark" ? "active" : ""}`}
-                  onClick={() => handleThemeChange("dark")}
-                  title="Dark mode"
-                >
-                  <Moon size={12} />
-                </button>
-                <button
-                  className={`left-theme-pill ${themeMode === "light" ? "active" : ""}`}
-                  onClick={() => handleThemeChange("light")}
-                  title="Light mode"
-                >
-                  <Sun size={12} />
-                </button>
-              </div>
               <button
                 className="left-nav-btn"
+                style={{ opacity: 0.88 }}
                 onClick={() => setShowSettingsModal(true)}
+                title="AgentCommand Settings (Theme, Font, Age Filters, Alerts)"
               >
                 <span className="left-nav-btn-left">
                   <Settings size={15} />
@@ -616,32 +583,16 @@ export default function App() {
               <button
                 ref={leftCustomizeBtnRef}
                 className={`rail-icon-btn ${showLeftCustomize ? "active" : ""}`}
-                style={{ opacity: 0.78, marginTop: 2 }}
+                style={{ opacity: 0.82, marginTop: 2 }}
                 onClick={toggleLeftCustomize}
                 title="Customize left rail icons"
               >
                 <SlidersHorizontal size={14} />
               </button>
-            </div>
-
-            <div className="rail-footer-stack">
-              <button
-                className="rail-icon-btn"
-                onClick={cycleTheme}
-                title={`Theme: ${themeMode} (click to cycle)`}
-              >
-                {themeMode === "dark" ? (
-                  <Moon size={14} />
-                ) : themeMode === "light" ? (
-                  <Sun size={14} />
-                ) : (
-                  <Monitor size={14} />
-                )}
-              </button>
               <button
                 className="rail-icon-btn"
                 onClick={() => setShowSettingsModal(true)}
-                title="Settings"
+                title="Settings (Theme, Font, Age Filters, Alerts)"
               >
                 <Settings size={15} />
               </button>
