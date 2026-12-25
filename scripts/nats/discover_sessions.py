@@ -407,13 +407,18 @@ def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]
             if text.strip() or tools:
                 stats: dict[str, Any] = {}
                 in_tok = obj.get("input_tokens")
+                cache_tok = obj.get("cache_read_tokens")
                 out_tok = obj.get("output_tokens")
                 if isinstance(in_tok, int):
                     stats["input_tokens"] = in_tok
+                if isinstance(cache_tok, int):
+                    stats["cache_read_tokens"] = cache_tok
                 if isinstance(out_tok, int):
                     stats["output_tokens"] = out_tok
-                if isinstance(in_tok, int) or isinstance(out_tok, int):
-                    stats["total_tokens"] = int(in_tok or 0) + int(out_tok or 0)
+                if isinstance(in_tok, int) or isinstance(cache_tok, int):
+                    stats["context_used"] = int(in_tok or 0) + int(cache_tok or 0)
+                if isinstance(in_tok, int) or isinstance(out_tok, int) or isinstance(cache_tok, int):
+                    stats["total_tokens"] = int(in_tok or 0) + int(cache_tok or 0) + int(out_tok or 0)
                 turns.append(
                     {
                         "role": "assistant",
@@ -497,6 +502,295 @@ def read_transcript(runtime: str, session_id: str, limit: int = 50) -> list[dict
     if runtime == "claude":
         return read_claude_transcript(session_id, limit=limit)
     return []
+
+
+MAX_CONTEXT_TOKENS = 1_000_000
+_AGY_LEVEL_SUFFIX_RE = re.compile(r"^(.*?)-(low|medium|high|xhigh|max)$")
+
+
+def infer_model_display(model_id: str, runtime: str) -> tuple[str, str, str]:
+    """Return ``(provider_type, display_name, inferred_effort)`` for a model slug."""
+    raw = (model_id or "").strip()
+    if not raw:
+        return ("Claude" if runtime == "claude" else "Gemini", "Default", "")
+    low = raw.lower()
+    inferred_effort = ""
+    base = raw
+    m = _AGY_LEVEL_SUFFIX_RE.match(low)
+    if m:
+        base = raw[: len(m.group(1))]
+        inferred_effort = m.group(2)
+
+    clean_base = re.sub(r"\[1m\]$", "", base, flags=re.IGNORECASE)
+    low_base = clean_base.lower()
+
+    if "orchestrator" in low_base:
+        provider = "Orchestrator"
+        name = "Orchestrator (Neon)" if "neon" in low_base else "Orchestrator (Carbon)"
+    elif "claude" in low_base or low_base in ("opus", "sonnet", "haiku", "fable"):
+        provider = "Claude"
+        pretty = re.sub(r"(\d+)-(\d+)", r"\1.\2", clean_base.replace("claude-", "")).replace("-", " ").title()
+        name = f"Claude {pretty}" if not pretty.lower().startswith("claude") else pretty
+    elif "gemini" in low_base:
+        provider = "Gemini"
+        pretty = (
+            clean_base.replace("gemini-4-", "Gemini ")
+            .replace("gemini-", "Gemini ")
+            .replace("-", " ")
+            .title()
+        )
+        name = pretty
+    else:
+        provider = "Claude" if runtime == "claude" else "Gemini"
+        name = clean_base
+    return provider, name, inferred_effort
+
+
+def list_available_models() -> dict[str, Any]:
+    """Discover real models from ``agy models`` and Claude Code's 1M-max aliases."""
+    agy_entries: list[dict[str, Any]] = []
+    agy_families: dict[str, dict[str, Any]] = {}
+    agy_exe = find_agy_exe()
+    if agy_exe:
+        proc = subprocess.run(
+            [agy_exe, "models"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                if "\t" not in line:
+                    continue
+                mid, label = [p.strip() for p in line.split("\t", 1)]
+                if not mid or mid.startswith("Fetching"):
+                    continue
+                provider, pretty_base, lvl = infer_model_display(mid, "agy")
+                agy_entries.append(
+                    {
+                        "id": mid,
+                        "label": label,
+                        "provider": provider,
+                        "family": pretty_base,
+                        "effort": lvl,
+                        "context_limit": MAX_CONTEXT_TOKENS,
+                    }
+                )
+                fam_key = re.sub(r"-(low|medium|high|xhigh|max)$", "", mid)
+                fam = agy_families.setdefault(
+                    fam_key,
+                    {
+                        "id": fam_key,
+                        "label": pretty_base,
+                        "provider": provider,
+                        "efforts": [],
+                        "variants": {},
+                        "context_limit": MAX_CONTEXT_TOKENS,
+                    },
+                )
+                if lvl:
+                    if lvl not in fam["efforts"]:
+                        fam["efforts"].append(lvl)
+                    fam["variants"][lvl] = mid
+                else:
+                    fam["variants"]["default"] = mid
+
+    # Order efforts cleanly
+    effort_order = {"low": 0, "medium": 1, "high": 2, "xhigh": 3, "max": 4}
+    for fam in agy_families.values():
+        fam["efforts"].sort(key=lambda x: effort_order.get(x, 99))
+
+    claude_models = [
+        {
+            "id": "opus[1m]",
+            "label": "Claude Opus (1M Max)",
+            "provider": "Claude",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+        {
+            "id": "sonnet[1m]",
+            "label": "Claude Sonnet (1M Max)",
+            "provider": "Claude",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+        {
+            "id": "fable[1m]",
+            "label": "Claude Fable (1M Max)",
+            "provider": "Claude",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+        {
+            "id": "haiku",
+            "label": "Claude Haiku (Fast)",
+            "provider": "Claude",
+            "efforts": ["low", "medium", "high"],
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+    ]
+
+    return {
+        "ok": True,
+        "max_context_tokens": MAX_CONTEXT_TOKENS,
+        "agy": {
+            "families": list(agy_families.values()),
+            "raw": agy_entries,
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+        },
+        "claude": {
+            "families": claude_models,
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+        },
+    }
+
+
+def read_session_context(runtime: str, session_id: str) -> dict[str, Any]:
+    """Extract live context window usage, token breakdown, and model info from disk."""
+    result: dict[str, Any] = {
+        "runtime": runtime,
+        "session_id": session_id,
+        "available": False,
+        "model": "",
+        "provider": "Claude" if runtime == "claude" else "Gemini",
+        "model_display": "Default",
+        "inferred_effort": "",
+        "context_used": 0,
+        "context_limit": MAX_CONTEXT_TOKENS,
+        "max_context_enforced": True,
+        "context_percent": 0.0,
+        "remaining_tokens": MAX_CONTEXT_TOKENS,
+        "input_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+        "output_tokens": 0,
+        "thinking_tokens": 0,
+        "cache_hit_percent": 0.0,
+        "steps_count": 0,
+        "transcript_bytes": 0,
+        "cwd": "",
+        "git_branch": "",
+        "service_tier": "",
+        "stop_reason": "",
+        "last_updated": "",
+    }
+
+    if runtime == "agy":
+        tpath = (
+            Path.home()
+            / ".gemini"
+            / "antigravity-cli"
+            / "brain"
+            / session_id
+            / ".system_generated"
+            / "logs"
+            / "transcript.jsonl"
+        )
+        if not tpath.exists():
+            return result
+        stat = tpath.stat()
+        result["transcript_bytes"] = stat.st_size
+        result["last_updated"] = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+        _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=262144)
+        for line in reversed(tail_lines):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if obj.get("type") == "PLANNER_RESPONSE" and (
+                obj.get("input_tokens") is not None or obj.get("cache_read_tokens") is not None
+            ):
+                in_tok = int(obj.get("input_tokens") or 0)
+                cache_tok = int(obj.get("cache_read_tokens") or 0)
+                out_tok = int(obj.get("output_tokens") or 0)
+                used = in_tok + cache_tok
+                model = str(obj.get("model") or "")
+                prov, disp, eff = infer_model_display(model, "agy")
+                result.update(
+                    {
+                        "available": True,
+                        "model": model,
+                        "provider": prov,
+                        "model_display": disp,
+                        "inferred_effort": eff,
+                        "context_used": used,
+                        "context_percent": round(min(100.0, (used / MAX_CONTEXT_TOKENS) * 100.0), 1),
+                        "remaining_tokens": max(0, MAX_CONTEXT_TOKENS - used),
+                        "input_tokens": in_tok,
+                        "cache_read_tokens": cache_tok,
+                        "output_tokens": out_tok,
+                        "cache_hit_percent": round((cache_tok / used) * 100.0, 1) if used > 0 else 0.0,
+                        "steps_count": int(obj.get("step_index") or 0) + 1,
+                        "last_updated": str(obj.get("created_at") or result["last_updated"]),
+                    }
+                )
+                break
+        return result
+
+    if runtime == "claude":
+        tpath = _find_claude_transcript_path(session_id)
+        if tpath is None or not tpath.exists():
+            return result
+        stat = tpath.stat()
+        result["transcript_bytes"] = stat.st_size
+        result["last_updated"] = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+        _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=262144)
+        for line in reversed(tail_lines):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not result["cwd"] and isinstance(obj.get("cwd"), str):
+                result["cwd"] = obj["cwd"]
+            if not result["git_branch"] and isinstance(obj.get("gitBranch"), str):
+                result["git_branch"] = obj["gitBranch"]
+            if obj.get("type") == "assistant" and isinstance(obj.get("message"), dict):
+                msg = obj["message"]
+                usage = msg.get("usage")
+                if not isinstance(usage, dict):
+                    continue
+                in_tok = int(usage.get("input_tokens") or 0)
+                cc_tok = int(usage.get("cache_creation_input_tokens") or 0)
+                cr_tok = int(usage.get("cache_read_input_tokens") or 0)
+                out_tok = int(usage.get("output_tokens") or 0)
+                out_det = usage.get("output_tokens_details") or {}
+                think_tok = int(out_det.get("thinking_tokens") or 0) if isinstance(out_det, dict) else 0
+                used = in_tok + cc_tok + cr_tok
+                model = str(msg.get("model") or "")
+                prov, disp, eff = infer_model_display(model, "claude")
+                result.update(
+                    {
+                        "available": True,
+                        "model": model,
+                        "provider": prov,
+                        "model_display": disp,
+                        "inferred_effort": eff,
+                        "context_used": used,
+                        "context_percent": round(min(100.0, (used / MAX_CONTEXT_TOKENS) * 100.0), 1),
+                        "remaining_tokens": max(0, MAX_CONTEXT_TOKENS - used),
+                        "input_tokens": in_tok,
+                        "cache_creation_tokens": cc_tok,
+                        "cache_read_tokens": cr_tok,
+                        "output_tokens": out_tok,
+                        "thinking_tokens": think_tok,
+                        "cache_hit_percent": round((cr_tok / used) * 100.0, 1) if used > 0 else 0.0,
+                        "service_tier": str(usage.get("service_tier") or ""),
+                        "stop_reason": str(msg.get("stop_reason") or ""),
+                        "last_updated": str(obj.get("timestamp") or result["last_updated"]),
+                    }
+                )
+                break
+        return result
+
+    return result
 
 
 def discover_all(limit_per_runtime: int = 40) -> dict[str, Any]:

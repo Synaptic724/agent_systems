@@ -9,9 +9,11 @@ import type {
   HubMessage,
   HubOverview,
   MacroRecord,
+  ModelsCatalog,
   PinnedMessage,
   RailConfig,
   RuntimeKind,
+  SessionContextInfo,
   StreamTurnEvent,
   ThemeMode,
   TranscriptTurn,
@@ -33,6 +35,14 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   health: () => jsonFetch<HealthResponse>("/api/health"),
+
+  listModels: (refresh = false) =>
+    jsonFetch<ModelsCatalog>(`/api/models${refresh ? "?refresh=true" : ""}`),
+
+  getSessionContext: (sessionId: string) =>
+    jsonFetch<{ ok: boolean; context: SessionContextInfo }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/context`
+    ),
 
   getPreferences: () =>
     jsonFetch<{ ok: boolean; preferences: Record<string, unknown> }>("/api/preferences"),

@@ -68,6 +68,19 @@ def _slugify_group(name: str) -> str:
 store = pg_store.PgMessageStore()
 bridge = session_bridge.SessionBridge()
 _discover_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_models_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+
+
+def _get_cached_models(max_age_seconds: float = 300.0) -> dict[str, Any]:
+    import time
+
+    now = time.monotonic()
+    if _models_cache["data"] is not None and (now - float(_models_cache["ts"])) < max_age_seconds:
+        return _models_cache["data"]
+    data = discover_sessions.list_available_models()
+    _models_cache["ts"] = now
+    _models_cache["data"] = data
+    return data
 
 
 def _get_cached_discovery(max_age_seconds: float = 20.0) -> dict[str, Any]:
@@ -236,6 +249,40 @@ async def api_health() -> dict[str, Any]:
 async def api_get_preferences() -> dict[str, Any]:
     prefs = await asyncio.to_thread(store.get_preferences)
     return {"ok": True, "preferences": prefs}
+
+
+@app.get("/api/models")
+async def api_list_models(refresh: bool = False) -> dict[str, Any]:
+    if refresh:
+        _models_cache["data"] = None
+    return await asyncio.to_thread(_get_cached_models, 300.0)
+
+
+@app.get("/api/sessions/{session_id}/context")
+async def api_session_context(session_id: str) -> dict[str, Any]:
+    binding = await asyncio.to_thread(store.get_ui_session, session_id)
+    if binding is None:
+        raise HTTPException(status_code=404, detail="Session binding not found.")
+    runtime = str(binding["runtime"])
+    ctx = await asyncio.to_thread(discover_sessions.read_session_context, runtime, session_id)
+    override_model = str(binding.get("model") or "")
+    override_effort = str(binding.get("effort") or "")
+    effective_model = override_model or str(ctx.get("model") or "")
+    effective_effort = override_effort or str(ctx.get("inferred_effort") or "")
+    provider, model_display, _ = discover_sessions.infer_model_display(effective_model, runtime)
+    return {
+        "ok": True,
+        "context": {
+            **ctx,
+            "override_model": override_model,
+            "override_effort": override_effort,
+            "effective_model": effective_model,
+            "effective_effort": effective_effort,
+            "provider": provider,
+            "model_display": model_display,
+            "cwd": str(binding.get("cwd") or ctx.get("cwd") or ""),
+        },
+    }
 
 
 @app.put("/api/preferences/{key}")

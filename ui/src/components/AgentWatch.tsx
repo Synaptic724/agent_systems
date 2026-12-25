@@ -3,15 +3,18 @@ import type { ClipboardEvent, DragEvent } from "react";
 import {
   ArrowDown,
   Bell,
+  Brain,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Columns2,
   Copy,
+  Cpu,
   ExternalLink,
   Eye,
   FolderPlus,
+  Gauge,
   ImagePlus,
   KeyRound,
   ListEnd,
@@ -45,12 +48,26 @@ import type {
   ChatSettings,
   ClaudeAuthStatus,
   DiscoveredSession,
+  ModelsCatalog,
   PinnedMessage,
   RuntimeKind,
+  SessionContextInfo,
   TranscriptTurn,
   TurnStats,
   UiGroup,
 } from "../types";
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+function formatBytes(b: number): string {
+  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  if (b >= 1024) return `${(b / 1024).toFixed(0)} KB`;
+  return `${b} B`;
+}
 
 function formatTurnStats(stats?: TurnStats): string {
   if (!stats) return "";
@@ -168,15 +185,19 @@ export function AgentWatch({
   const [editEffort, setEditEffort] = useState("");
   const [editSaving, setEditSaving] = useState(false);
 
-  // Chat display options (controlled from App so SettingsModal and Chat Options popover stay in sync)
-  const [showChatOptions, setShowChatOptions] = useState(false);
+  // Chat display options + bottom-bar Model / Reasoning / Context popovers
+  const [composerPopover, setComposerPopover] = useState<
+    "none" | "model" | "reasoning" | "context" | "options"
+  >("none");
+  const [modelsCatalog, setModelsCatalog] = useState<ModelsCatalog | null>(null);
+  const [contextBySession, setContextBySession] = useState<Record<string, SessionContextInfo>>({});
   const [showAllOverride, setShowAllOverride] = useState(false);
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   const [copiedTurnKey, setCopiedTurnKey] = useState<string>("");
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const nearBottomRef = useRef(true);
-  const chatOptionsRef = useRef<HTMLDivElement | null>(null);
+  const composerControlsRef = useRef<HTMLDivElement | null>(null);
   const chatSettingsRef = useRef<ChatSettings>(chatSettings);
   const sessionsRef = useRef<BoundSession[]>(sessions);
 
@@ -250,17 +271,42 @@ export function AgentWatch({
     return () => window.clearInterval(id);
   }, []);
 
-  // Close Chat Options popover on outside click
+  // Close any open composer popover on outside click or Escape
   useEffect(() => {
-    if (!showChatOptions) return;
+    if (composerPopover === "none") return;
     const onDocClick = (e: MouseEvent) => {
-      if (chatOptionsRef.current && !chatOptionsRef.current.contains(e.target as Node)) {
-        setShowChatOptions(false);
+      if (composerControlsRef.current && !composerControlsRef.current.contains(e.target as Node)) {
+        setComposerPopover("none");
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setComposerPopover("none");
+    };
     document.addEventListener("mousedown", onDocClick);
-    return () => document.removeEventListener("mousedown", onDocClick);
-  }, [showChatOptions]);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [composerPopover]);
+
+  // Fetch available models catalog once on mount
+  useEffect(() => {
+    api
+      .listModels()
+      .then((res) => setModelsCatalog(res))
+      .catch(() => {});
+  }, []);
+
+  const loadSessionContext = useCallback(async (sid: string) => {
+    if (!sid) return;
+    try {
+      const res = await api.getSessionContext(sid);
+      setContextBySession((prev) => ({ ...prev, [sid]: res.context }));
+    } catch {
+      // ignore if backend hasn't reloaded yet
+    }
+  }, []);
 
   const updateChatSettings = useCallback(
     (patch: Partial<ChatSettings>) => {
@@ -400,8 +446,35 @@ export function AgentWatch({
   useEffect(() => {
     if (selectedId) {
       void loadPins(selectedId);
+      void loadSessionContext(selectedId);
     }
-  }, [selectedId, refreshTick, loadPins]);
+  }, [selectedId, refreshTick, loadPins, loadSessionContext]);
+
+  const handleQuickModelSelect = async (modelId: string) => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    setComposerPopover("none");
+    try {
+      await api.patchSession(sid, { model: modelId });
+      await loadSidebar();
+      await loadSessionContext(sid);
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleQuickEffortSelect = async (effortLevel: string) => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    setComposerPopover("none");
+    try {
+      await api.patchSession(sid, { effort: effortLevel });
+      await loadSidebar();
+      await loadSessionContext(sid);
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const turns = selectedId ? turnsBySession[selectedId] || [] : [];
   const isStreaming = selectedId ? Boolean(streamingBySession[selectedId]) : false;
@@ -690,6 +763,7 @@ export function AgentWatch({
         delete abortsRef.current[sid];
         setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
         loadSidebar();
+        void loadSessionContext(sid);
 
         // Automatically dispatch the next queued message unless user manually clicked Stop
         if (!stoppedManuallyRef.current[sid]) {
@@ -2110,30 +2184,353 @@ export function AgentWatch({
                       <ImagePlus size={14} />
                       {uploadingImage ? "Uploading..." : "Image"}
                     </button>
-                    <span className="composer-hint">
-                      {selectedSession.runtime} · {selectedSession.session_id.slice(0, 12)}
-                      {isStreaming ? " · Enter queues · Ctrl+Enter steers" : ""}
-                    </span>
+                    {isStreaming && (
+                      <span className="composer-hint">Enter queues · Ctrl+Enter steers</span>
+                    )}
                   </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    {/* Chat Options Popover Button */}
-                    <div className="chat-options-anchor" ref={chatOptionsRef}>
-                      <button
-                        className={`btn btn-sm ${
-                          showChatOptions ||
-                          chatSettings.collapseEnabled ||
-                          chatSettings.hideEnabled
-                            ? ""
-                            : "btn-ghost"
-                        }`}
-                        onClick={() => setShowChatOptions((v) => !v)}
-                        title="Chat display options (collapse/hide older messages, font style & size)"
-                      >
-                        <Settings2 size={13} />
-                      </button>
 
-                      {showChatOptions && (
-                        <div className="chat-options-popover">
+                  {(() => {
+                    const ctx = contextBySession[selectedSession.session_id];
+                    const providerLabel =
+                      ctx?.provider || (selectedSession.runtime === "claude" ? "Claude" : "Gemini");
+                    const modelLabel =
+                      ctx?.model_display && ctx.model_display !== "Default"
+                        ? ctx.model_display
+                        : selectedSession.model || "Default";
+                    const activeEffort =
+                      selectedSession.effort || ctx?.effective_effort || ctx?.inferred_effort || "";
+                    const ctxPct = ctx?.available ? ctx.context_percent : 0;
+                    const ctxColorClass = ctxPct >= 90 ? "err" : ctxPct >= 75 ? "warn" : "";
+                    const catalogForRuntime =
+                      selectedSession.runtime === "claude"
+                        ? modelsCatalog?.claude
+                        : modelsCatalog?.agy;
+                    const families = catalogForRuntime?.families || [];
+                    const effortChoices = catalogForRuntime?.efforts || [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                    ];
+
+                    return (
+                      <div
+                        style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
+                        ref={composerControlsRef}
+                      >
+                        {/* Model Type + Name Picker */}
+                        <div className="chat-options-anchor">
+                          <button
+                            className={`composer-chip-btn ${
+                              composerPopover === "model" ? "open" : ""
+                            }`}
+                            onClick={() =>
+                              setComposerPopover((p) => (p === "model" ? "none" : "model"))
+                            }
+                            title={`Model (${providerLabel}): ${ctx?.effective_model || selectedSession.model || "Session Default"} · Max Context 1M`}
+                          >
+                            <Cpu size={12} />
+                            <span className="composer-chip-provider">{providerLabel}</span>
+                            <span>{modelLabel}</span>
+                          </button>
+
+                          {composerPopover === "model" && (
+                            <div className="composer-popover model-popover">
+                              <div className="chat-options-header">
+                                <span>Model ({selectedSession.runtime})</span>
+                                <span className="badge badge-state-running">1M Max</span>
+                              </div>
+                              <button
+                                className={`model-opt-btn ${!selectedSession.model ? "active" : ""}`}
+                                onClick={() => void handleQuickModelSelect("")}
+                              >
+                                <span>Session Default</span>
+                                {!selectedSession.model && <Check size={12} />}
+                              </button>
+                              {families.map((f) => {
+                                const isActive =
+                                  selectedSession.model === f.id ||
+                                  selectedSession.model.startsWith(`${f.id}-`);
+                                return (
+                                  <button
+                                    key={f.id}
+                                    className={`model-opt-btn ${isActive ? "active" : ""}`}
+                                    onClick={() => void handleQuickModelSelect(f.id)}
+                                  >
+                                    <span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                                      <span>{f.label}</span>
+                                      <span
+                                        style={{
+                                          fontSize: 10.5,
+                                          fontFamily: "var(--font-mono)",
+                                          color: "var(--text-faint)",
+                                        }}
+                                      >
+                                        {f.provider} · {f.id}
+                                      </span>
+                                    </span>
+                                    {isActive && <Check size={12} />}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Reasoning Mode Picker */}
+                        <div className="chat-options-anchor">
+                          <button
+                            className={`composer-chip-btn ${
+                              composerPopover === "reasoning" ? "open" : ""
+                            }`}
+                            onClick={() =>
+                              setComposerPopover((p) => (p === "reasoning" ? "none" : "reasoning"))
+                            }
+                            title="Select reasoning effort for next turns"
+                          >
+                            <Brain size={12} />
+                            <span>
+                              {activeEffort
+                                ? activeEffort.charAt(0).toUpperCase() + activeEffort.slice(1)
+                                : "Reasoning"}
+                            </span>
+                          </button>
+
+                          {composerPopover === "reasoning" && (
+                            <div className="composer-popover reasoning-popover">
+                              <div className="chat-options-header">
+                                <span>Reasoning Mode</span>
+                              </div>
+                              <button
+                                className={`model-opt-btn ${!selectedSession.effort ? "active" : ""}`}
+                                onClick={() => void handleQuickEffortSelect("")}
+                              >
+                                <span>Default</span>
+                                {!selectedSession.effort && <Check size={12} />}
+                              </button>
+                              {effortChoices.map((lvl) => (
+                                <button
+                                  key={lvl}
+                                  className={`model-opt-btn ${
+                                    selectedSession.effort === lvl ? "active" : ""
+                                  }`}
+                                  onClick={() => void handleQuickEffortSelect(lvl)}
+                                >
+                                  <span>{lvl.charAt(0).toUpperCase() + lvl.slice(1)}</span>
+                                  {selectedSession.effort === lvl && <Check size={12} />}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Context Button + Pop-Out Context Inspector */}
+                        <div className="chat-options-anchor">
+                          <button
+                            className={`composer-chip-btn ${
+                              composerPopover === "context" ? "open" : ""
+                            }`}
+                            onClick={() => {
+                              const next = composerPopover === "context" ? "none" : "context";
+                              setComposerPopover(next);
+                              if (next === "context") {
+                                void loadSessionContext(selectedSession.session_id);
+                              }
+                            }}
+                            title="Inspect live context window details from this agent"
+                          >
+                            <Gauge size={12} />
+                            <span>Context</span>
+                            {ctx?.available && (
+                              <>
+                                <span className="ctx-mini-bar">
+                                  <span
+                                    className={`ctx-mini-fill ${ctxColorClass}`}
+                                    style={{ width: `${Math.min(100, ctxPct)}%` }}
+                                  />
+                                </span>
+                                <span
+                                  style={{
+                                    fontFamily: "var(--font-mono)",
+                                    fontSize: 10.5,
+                                    color: "var(--text-muted)",
+                                  }}
+                                >
+                                  {ctxPct.toFixed(0)}%
+                                </span>
+                              </>
+                            )}
+                          </button>
+
+                          {composerPopover === "context" && (
+                            <div className="composer-popover ctx-popover">
+                              <div className="chat-options-header">
+                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                  <Gauge size={13} />
+                                  Context Details
+                                </span>
+                                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                  <span className="badge badge-state-running">1M MAX</span>
+                                  <button
+                                    className="btn btn-ghost btn-icon"
+                                    style={{ padding: 2 }}
+                                    onClick={() =>
+                                      void loadSessionContext(selectedSession.session_id)
+                                    }
+                                    title="Refresh context telemetry"
+                                  >
+                                    <RefreshCw size={12} />
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div>
+                                <div
+                                  style={{
+                                    display: "flex",
+                                    justifyContent: "space-between",
+                                    fontSize: 12,
+                                    fontFamily: "var(--font-mono)",
+                                    marginBottom: 5,
+                                  }}
+                                >
+                                  <span>
+                                    {ctx?.available
+                                      ? `${ctx.context_used.toLocaleString()} / ${ctx.context_limit.toLocaleString()}`
+                                      : `0 / ${(ctx?.context_limit || 1_000_000).toLocaleString()}`}
+                                  </span>
+                                  <strong>{ctx?.available ? `${ctx.context_percent.toFixed(1)}%` : "—"}</strong>
+                                </div>
+                                <div className="ctx-bar-track">
+                                  <div
+                                    className={`ctx-bar-fill ${ctxColorClass}`}
+                                    style={{ width: `${Math.min(100, ctxPct)}%` }}
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="ctx-grid">
+                                <div className="ctx-stat">
+                                  <span className="ctx-stat-k">Context Used</span>
+                                  <span className="ctx-stat-v">
+                                    {ctx?.available ? formatCompactTokens(ctx.context_used) : "—"}
+                                  </span>
+                                </div>
+                                <div className="ctx-stat">
+                                  <span className="ctx-stat-k">Remaining</span>
+                                  <span className="ctx-stat-v">
+                                    {ctx?.available
+                                      ? formatCompactTokens(ctx.remaining_tokens)
+                                      : "1.00M"}
+                                  </span>
+                                </div>
+                                <div className="ctx-stat">
+                                  <span className="ctx-stat-k">Cache Read</span>
+                                  <span className="ctx-stat-v">
+                                    {ctx?.available
+                                      ? `${formatCompactTokens(ctx.cache_read_tokens)} (${ctx.cache_hit_percent}%)`
+                                      : "—"}
+                                  </span>
+                                </div>
+                                <div className="ctx-stat">
+                                  <span className="ctx-stat-k">Fresh Input</span>
+                                  <span className="ctx-stat-v">
+                                    {ctx?.available ? ctx.input_tokens.toLocaleString() : "—"}
+                                  </span>
+                                </div>
+                                <div className="ctx-stat">
+                                  <span className="ctx-stat-k">Last Output</span>
+                                  <span className="ctx-stat-v">
+                                    {ctx?.available ? ctx.output_tokens.toLocaleString() : "—"}
+                                  </span>
+                                </div>
+                                <div className="ctx-stat">
+                                  <span className="ctx-stat-k">
+                                    {ctx?.cache_creation_tokens
+                                      ? "Cache Created"
+                                      : ctx?.thinking_tokens
+                                      ? "Thinking Tok"
+                                      : "Steps"}
+                                  </span>
+                                  <span className="ctx-stat-v">
+                                    {ctx?.cache_creation_tokens
+                                      ? ctx.cache_creation_tokens.toLocaleString()
+                                      : ctx?.thinking_tokens
+                                      ? ctx.thinking_tokens.toLocaleString()
+                                      : ctx?.steps_count || "—"}
+                                  </span>
+                                </div>
+                              </div>
+
+                              <div className="ctx-meta-list">
+                                <div className="ctx-meta-row">
+                                  <span className="ctx-meta-k">Model Type</span>
+                                  <span className="ctx-meta-v">{providerLabel}</span>
+                                </div>
+                                <div className="ctx-meta-row">
+                                  <span className="ctx-meta-k">Model ID</span>
+                                  <span className="ctx-meta-v" title={ctx?.effective_model || ""}>
+                                    {ctx?.effective_model || selectedSession.model || "session default"}
+                                  </span>
+                                </div>
+                                <div className="ctx-meta-row">
+                                  <span className="ctx-meta-k">Reasoning</span>
+                                  <span className="ctx-meta-v">{activeEffort || "default"}</span>
+                                </div>
+                                <div className="ctx-meta-row">
+                                  <span className="ctx-meta-k">Context Policy</span>
+                                  <span className="ctx-meta-v">1,000,000 (Max Enforced)</span>
+                                </div>
+                                {ctx && ctx.transcript_bytes > 0 && (
+                                  <div className="ctx-meta-row">
+                                    <span className="ctx-meta-k">Transcript</span>
+                                    <span className="ctx-meta-v">
+                                      {formatBytes(ctx.transcript_bytes)}
+                                      {ctx.steps_count ? ` · ${ctx.steps_count} steps` : ""}
+                                    </span>
+                                  </div>
+                                )}
+                                {ctx?.git_branch && (
+                                  <div className="ctx-meta-row">
+                                    <span className="ctx-meta-k">Git Branch</span>
+                                    <span className="ctx-meta-v">{ctx.git_branch}</span>
+                                  </div>
+                                )}
+                                {ctx?.service_tier && (
+                                  <div className="ctx-meta-row">
+                                    <span className="ctx-meta-k">Tier / Stop</span>
+                                    <span className="ctx-meta-v">
+                                      {ctx.service_tier}
+                                      {ctx.stop_reason ? ` · ${ctx.stop_reason}` : ""}
+                                    </span>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Chat Options Popover Button */}
+                        <div className="chat-options-anchor">
+                          <button
+                            className={`btn btn-sm ${
+                              composerPopover === "options" ||
+                              chatSettings.collapseEnabled ||
+                              chatSettings.hideEnabled
+                                ? ""
+                                : "btn-ghost"
+                            }`}
+                            onClick={() =>
+                              setComposerPopover((p) => (p === "options" ? "none" : "options"))
+                            }
+                            title="Chat display options (collapse/hide older messages, font style & size)"
+                          >
+                            <Settings2 size={13} />
+                          </button>
+
+                          {composerPopover === "options" && (
+                            <div className="chat-options-popover">
                           <div className="chat-options-header">
                             <span>Chat Options</span>
                             <button
@@ -2302,7 +2699,9 @@ export function AgentWatch({
                       {isStreaming ? <ListEnd size={12} /> : <Send size={12} />}
                       {isStreaming ? "Queue" : "Send"}
                     </button>
-                  </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

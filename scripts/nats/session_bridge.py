@@ -83,12 +83,18 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
             stats: dict[str, Any] = {}
             usage = obj.get("usage")
             if isinstance(usage, dict):
-                in_tok = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
+                in_raw = int(usage.get("input_tokens") or 0)
+                cc_tok = int(usage.get("cache_creation_input_tokens") or 0)
+                cr_tok = int(usage.get("cache_read_input_tokens") or 0)
                 out_tok = int(usage.get("output_tokens") or 0)
-                if in_tok or out_tok:
-                    stats["input_tokens"] = in_tok
+                ctx_used = in_raw + cc_tok + cr_tok
+                if ctx_used or out_tok:
+                    stats["input_tokens"] = in_raw
+                    stats["cache_creation_tokens"] = cc_tok
+                    stats["cache_read_tokens"] = cr_tok
+                    stats["context_used"] = ctx_used
                     stats["output_tokens"] = out_tok
-                    stats["total_tokens"] = in_tok + out_tok
+                    stats["total_tokens"] = ctx_used + out_tok
             dur_ms = obj.get("duration_ms")
             if isinstance(dur_ms, (int, float)) and dur_ms > 0:
                 stats["duration_seconds"] = round(float(dur_ms) / 1000.0, 2)
@@ -145,11 +151,17 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
         usage = res.get("usage")
         if isinstance(usage, dict):
             in_tok = int(usage.get("input_tokens") or 0)
+            cache_tok = int(usage.get("cache_read_tokens") or 0)
             out_tok = int(usage.get("output_tokens") or 0)
-            tot_tok = int(usage.get("total_tokens") or (in_tok + out_tok))
-            if tot_tok:
+            think_tok = int(usage.get("thinking_tokens") or 0)
+            ctx_used = in_tok + cache_tok
+            tot_tok = int(usage.get("total_tokens") or (ctx_used + out_tok))
+            if tot_tok or ctx_used:
                 stats["input_tokens"] = in_tok
+                stats["cache_read_tokens"] = cache_tok
+                stats["context_used"] = ctx_used
                 stats["output_tokens"] = out_tok
+                stats["thinking_tokens"] = think_tok
                 stats["total_tokens"] = tot_tok
         dur = res.get("duration_seconds")
         if isinstance(dur, (int, float)) and dur > 0:
@@ -244,6 +256,33 @@ class SessionBridge:
                 pass
         return {"stopped": True, "was_running": True, "session_id": session_id, "pid": pid}
 
+    @staticmethod
+    def _ensure_max_context_model(runtime: str, model: str, effort: str) -> tuple[str, str]:
+        """Enforce max 1M context limit for Claude and align agy model/effort variants."""
+        m = (model or "").strip()
+        eff = (effort or "").strip().lower()
+        if runtime == "claude":
+            if m and not m.lower().endswith("[1m]"):
+                ml = m.lower()
+                if ml in ("opus", "sonnet", "fable") or ml.startswith(("claude-opus-", "claude-sonnet-")):
+                    m = f"{m}[1m]"
+            return m, eff
+
+        if runtime == "agy":
+            # Map family+effort to exact agy model ID when model is a family base or has a level suffix
+            if m and eff in ("low", "medium", "high", "xhigh"):
+                low_m = m.lower()
+                if "orchestrator" not in low_m:
+                    for suffix in ("-low", "-medium", "-high", "-xhigh", "-max"):
+                        if low_m.endswith(suffix):
+                            m = m[: -len(suffix)]
+                            break
+                    # Carbon / Claude on agy top out at high; clamp xhigh -> high cleanly
+                    target_eff = "high" if eff == "xhigh" and any(k in m.lower() for k in ("carbon", "claude")) else eff
+                    m = f"{m}-{target_eff}"
+            return m, eff
+        return m, eff
+
     def _build_command(
         self,
         runtime: str,
@@ -255,15 +294,16 @@ class SessionBridge:
         model: str = "",
         effort: str = "",
     ) -> list[str]:
+        resolved_model, resolved_effort = self._ensure_max_context_model(runtime, model, effort)
         if runtime == "claude":
             exe = discover_sessions.find_claude_exe()
             if not exe:
                 raise RuntimeError("Claude Code executable (claude.exe) not found on this machine.")
             cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
-            if model:
-                cmd.extend(["--model", model])
-            if effort:
-                cmd.extend(["--effort", effort])
+            if resolved_model:
+                cmd.extend(["--model", resolved_model])
+            if resolved_effort:
+                cmd.extend(["--effort", resolved_effort])
             if is_new:
                 cmd.extend(["--session-id", session_id])
                 if label:
@@ -278,10 +318,10 @@ class SessionBridge:
             if not exe:
                 raise RuntimeError("Antigravity CLI executable (agy.exe) not found on this machine.")
             cmd = [exe, "--output-format", "stream-json"]
-            if model:
-                cmd.extend(["--model", model])
-            if effort:
-                cmd.extend(["--effort", effort])
+            if resolved_model:
+                cmd.extend(["--model", resolved_model])
+            if resolved_effort:
+                cmd.extend(["--effort", resolved_effort])
             if not is_new and session_id:
                 cmd.extend(["--conversation", session_id])
             cmd.append(f"--print={prompt}")

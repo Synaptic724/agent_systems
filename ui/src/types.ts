@@ -126,9 +126,67 @@ export interface AttachmentItem {
   url: string;
 }
 
+export interface ModelFamily {
+  id: string;
+  label: string;
+  provider: string;
+  efforts: string[];
+  variants?: Record<string, string>;
+  context_limit: number;
+}
+
+export interface ModelsCatalog {
+  ok: boolean;
+  max_context_tokens: number;
+  agy: {
+    families: ModelFamily[];
+    efforts: string[];
+  };
+  claude: {
+    families: ModelFamily[];
+    efforts: string[];
+  };
+}
+
+export interface SessionContextInfo {
+  runtime: RuntimeKind;
+  session_id: string;
+  available: boolean;
+  model: string;
+  override_model: string;
+  override_effort: string;
+  effective_model: string;
+  effective_effort: string;
+  provider: string;
+  model_display: string;
+  inferred_effort: string;
+  context_used: number;
+  context_limit: number;
+  max_context_enforced: boolean;
+  context_percent: number;
+  remaining_tokens: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  cache_creation_tokens: number;
+  output_tokens: number;
+  thinking_tokens: number;
+  cache_hit_percent: number;
+  steps_count: number;
+  transcript_bytes: number;
+  cwd: string;
+  git_branch: string;
+  service_tier: string;
+  stop_reason: string;
+  last_updated: string;
+}
+
 export interface TurnStats {
   input_tokens?: number;
+  cache_read_tokens?: number;
+  cache_creation_tokens?: number;
+  context_used?: number;
   output_tokens?: number;
+  thinking_tokens?: number;
   total_tokens?: number;
   duration_seconds?: number;
   cost_usd?: number;
