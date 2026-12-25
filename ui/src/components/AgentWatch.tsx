@@ -19,6 +19,7 @@ import {
   KeyRound,
   ListEnd,
   Megaphone,
+  MoreHorizontal,
   Navigation,
   NotebookPen,
   Play,
@@ -199,6 +200,8 @@ export function AgentWatch({
   const nearBottomRef = useRef(true);
   const composerControlsRef = useRef<HTMLDivElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const chatSettingsRef = useRef<ChatSettings>(chatSettings);
   const sessionsRef = useRef<BoundSession[]>(sessions);
 
@@ -271,6 +274,29 @@ export function AgentWatch({
     const id = window.setInterval(() => setNowMs(Date.now()), 30000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Close header overflow menu on outside click, Escape, or session change
+  useEffect(() => {
+    setShowHeaderMenu(false);
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (!showHeaderMenu) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(e.target as Node)) {
+        setShowHeaderMenu(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowHeaderMenu(false);
+    };
+    document.addEventListener("mousedown", onDocClick);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDocClick);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [showHeaderMenu]);
 
   // Close any open composer popover on outside click or Escape
   useEffect(() => {
@@ -1727,16 +1753,17 @@ export function AgentWatch({
                   </span>
                 </div>
                 <div className="pane-sub">
-                  <button className="mono-chip" onClick={copySessionId} title="Copy session ID">
-                    <Copy size={10} style={{ marginRight: 4 }} />
-                    {copiedId ? "Copied!" : selectedSession.session_id}
+                  <button
+                    className="mono-chip"
+                    onClick={copySessionId}
+                    title={`Click to copy full session ID:\n${selectedSession.session_id}`}
+                  >
+                    <Copy size={10} style={{ marginRight: 4, flexShrink: 0 }} />
+                    {copiedId ? "Copied!" : selectedSession.session_id.slice(0, 8)}
                   </button>
                   {selectedSession.agent_id && (
-                    <span className="tool-pill">@{selectedSession.agent_id}</span>
-                  )}
-                  {(selectedSession.model || selectedSession.effort) && (
-                    <span className="tool-pill">
-                      {[selectedSession.model, selectedSession.effort].filter(Boolean).join(" · ")}
+                    <span className="tool-pill" style={{ flexShrink: 0 }}>
+                      @{selectedSession.agent_id}
                     </span>
                   )}
                   {selectedSession.cwd && (
@@ -1748,119 +1775,186 @@ export function AgentWatch({
               </div>
 
               <div className="pane-actions pane-actions-lg">
-                <select
-                  className="select hdr-select"
-                  value={selectedSession.group_id || "default"}
-                  onChange={(e) => handleMoveGroup(e.target.value)}
-                  title="Assign to group"
-                >
-                  {orderedGroups.map((g) => (
-                    <option key={g.group_id} value={g.group_id}>
-                      Group: {g.name}
-                    </option>
-                  ))}
-                </select>
+                {(() => {
+                  const activeGrp = orderedGroups.find(
+                    (g) => g.group_id === (selectedSession.group_id || "default")
+                  );
+                  const isStopped = selectedSession.desired_state === "stopped" && !isStreaming;
+                  return (
+                    <>
+                      <div className="hdr-group-wrap" title="Assign session to group">
+                        <span
+                          className="group-color hdr-group-dot"
+                          style={{ background: activeGrp?.color || "var(--accent)" }}
+                        />
+                        <select
+                          className="select hdr-select hdr-group-select"
+                          value={selectedSession.group_id || "default"}
+                          onChange={(e) => handleMoveGroup(e.target.value)}
+                          aria-label="Session group"
+                        >
+                          {orderedGroups.map((g) => (
+                            <option key={g.group_id} value={g.group_id}>
+                              {g.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
 
-                <button
-                  className={`btn hdr-btn ${splitSession ? "btn-primary" : ""}`}
-                  onClick={() => {
-                    if (splitSession) {
-                      setSplitSessionId("");
-                    } else {
-                      const other = sessions.find((s) => s.session_id !== selectedSession.session_id);
-                      if (other) setSplitSessionId(other.session_id);
-                    }
-                  }}
-                  disabled={sessions.length < 2}
-                  title="Toggle 2-up Side-by-Side Split View"
-                >
-                  <Columns2 size={15} />
-                  <span>Split</span>
-                </button>
-                <button
-                  className={`btn hdr-btn ${notesGroupId ? "btn-primary" : ""}`}
-                  onClick={() => {
-                    const targetGid = selectedSession.group_id || "default";
-                    setNotesGroupId((cur) => (cur === targetGid ? "" : targetGid));
-                  }}
-                  title="Toggle Group Notes scratchpad inside AgentWatch"
-                >
-                  <NotebookPen size={15} />
-                  <span>Notes</span>
-                </button>
-                <button
-                  className={`btn hdr-btn hdr-btn-icon ${showSearch ? "btn-primary" : ""}`}
-                  onClick={() => {
-                    setShowSearch((v) => !v);
-                    if (!showSearch) window.setTimeout(() => searchInputRef.current?.focus(), 30);
-                    else setSearchQuery("");
-                  }}
-                  title="Search inside this chat (Ctrl+F)"
-                >
-                  <Search size={15} />
-                </button>
-                <button
-                  className="btn hdr-btn hdr-btn-icon"
-                  onClick={() => openSessionSettings(selectedSession)}
-                  title="Edit label, cwd, linked NATS agent, model & effort"
-                >
-                  <SlidersHorizontal size={15} />
-                </button>
-                <button
-                  className="btn hdr-btn hdr-btn-icon"
-                  onClick={() =>
-                    handleOpenNative(selectedSession.runtime === "claude" ? "desktop" : "terminal")
-                  }
-                  title={
-                    selectedSession.runtime === "claude"
-                      ? "Open in Claude Desktop (Shift+Click for terminal)"
-                      : "Open in native PowerShell terminal"
-                  }
-                  onMouseDown={(e) => {
-                    if (e.shiftKey && selectedSession.runtime === "claude") {
-                      e.preventDefault();
-                      void handleOpenNative("terminal");
-                    }
-                  }}
-                >
-                  <ExternalLink size={15} />
-                </button>
+                      <button
+                        className={`btn hdr-btn ${splitSession ? "btn-primary" : ""}`}
+                        onClick={() => {
+                          if (splitSession) {
+                            setSplitSessionId("");
+                          } else {
+                            const other = sessions.find(
+                              (s) => s.session_id !== selectedSession.session_id
+                            );
+                            if (other) setSplitSessionId(other.session_id);
+                          }
+                        }}
+                        disabled={sessions.length < 2}
+                        title="Toggle 2-up Side-by-Side Split View"
+                      >
+                        <Columns2 size={15} />
+                        <span className="hdr-btn-text">Split</span>
+                      </button>
 
-                <span className="pane-actions-sep" />
+                      <button
+                        className={`btn hdr-btn ${notesGroupId ? "btn-primary" : ""}`}
+                        onClick={() => {
+                          const targetGid = selectedSession.group_id || "default";
+                          setNotesGroupId((cur) => (cur === targetGid ? "" : targetGid));
+                        }}
+                        title="Toggle Group Notes scratchpad inside AgentWatch"
+                      >
+                        <NotebookPen size={15} />
+                        <span className="hdr-btn-text">Notes</span>
+                      </button>
 
-                <button
-                  className="btn hdr-btn hdr-btn-lifecycle btn-start"
-                  onClick={handleStart}
-                  disabled={selectedSession.desired_state === "running" && !isStreaming}
-                  title="Mark session active / ready"
-                >
-                  <Play size={15} />
-                  <span>Start</span>
-                </button>
-                <button
-                  className="btn hdr-btn hdr-btn-lifecycle btn-stop"
-                  onClick={handleStop}
-                  disabled={selectedSession.desired_state === "stopped" && !isStreaming}
-                  title="Stop active turn & pause session"
-                >
-                  <Square size={15} />
-                  <span>Stop</span>
-                </button>
-                <button
-                  className="btn hdr-btn hdr-btn-icon"
-                  onClick={() => loadTranscript(selectedSession.session_id)}
-                  disabled={isStreaming}
-                  title="Reload transcript from disk"
-                >
-                  <RefreshCw size={15} />
-                </button>
-                <button
-                  className="btn hdr-btn hdr-btn-icon btn-ghost hdr-btn-danger"
-                  onClick={handleUnbind}
-                  title="Unbind session from AgentWatch"
-                >
-                  <Trash2 size={15} />
-                </button>
+                      <button
+                        className={`btn hdr-btn hdr-btn-icon ${showSearch ? "btn-primary" : ""}`}
+                        onClick={() => {
+                          setShowSearch((v) => !v);
+                          if (!showSearch)
+                            window.setTimeout(() => searchInputRef.current?.focus(), 30);
+                          else setSearchQuery("");
+                        }}
+                        title="Search inside this chat (Ctrl+F)"
+                      >
+                        <Search size={15} />
+                      </button>
+
+                      <span className="pane-actions-sep" />
+
+                      {isStopped ? (
+                        <button
+                          className="btn hdr-btn hdr-btn-lifecycle btn-start"
+                          onClick={handleStart}
+                          title="Mark session active / ready"
+                        >
+                          <Play size={15} />
+                          <span>Start</span>
+                        </button>
+                      ) : (
+                        <button
+                          className="btn hdr-btn hdr-btn-lifecycle btn-stop"
+                          onClick={handleStop}
+                          title="Stop active turn & pause session"
+                        >
+                          <Square size={15} />
+                          <span>Stop</span>
+                        </button>
+                      )}
+
+                      <div className="hdr-more-anchor" ref={headerMenuRef}>
+                        <button
+                          className={`btn hdr-btn hdr-btn-icon ${showHeaderMenu ? "active" : ""}`}
+                          onClick={() => setShowHeaderMenu((v) => !v)}
+                          title="More session actions (Settings, Open Native, Reload, Unbind)"
+                          aria-expanded={showHeaderMenu}
+                        >
+                          <MoreHorizontal size={16} />
+                        </button>
+
+                        {showHeaderMenu && (
+                          <div className="hdr-more-menu" role="menu">
+                            <button
+                              className="hdr-more-item"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                openSessionSettings(selectedSession);
+                              }}
+                            >
+                              <SlidersHorizontal size={14} />
+                              <span>Session Settings…</span>
+                            </button>
+                            <button
+                              className="hdr-more-item"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                void handleOpenNative(
+                                  selectedSession.runtime === "claude" ? "desktop" : "terminal"
+                                );
+                              }}
+                            >
+                              <ExternalLink size={14} />
+                              <span>
+                                {selectedSession.runtime === "claude"
+                                  ? "Open in Claude Desktop"
+                                  : "Open in Native Terminal"}
+                              </span>
+                            </button>
+                            {selectedSession.runtime === "claude" && (
+                              <button
+                                className="hdr-more-item"
+                                onClick={() => {
+                                  setShowHeaderMenu(false);
+                                  void handleOpenNative("terminal");
+                                }}
+                              >
+                                <ExternalLink size={14} />
+                                <span>Open in Terminal</span>
+                              </button>
+                            )}
+                            <button
+                              className="hdr-more-item"
+                              disabled={isStreaming}
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                void loadTranscript(selectedSession.session_id);
+                              }}
+                            >
+                              <RefreshCw size={14} />
+                              <span>Reload Transcript</span>
+                            </button>
+                            <button
+                              className="hdr-more-item"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                copySessionId();
+                              }}
+                            >
+                              <Copy size={14} />
+                              <span>Copy Full Session ID</span>
+                            </button>
+                            <div className="hdr-more-sep" />
+                            <button
+                              className="hdr-more-item danger"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                void handleUnbind();
+                              }}
+                            >
+                              <Trash2 size={14} />
+                              <span>Unbind Session</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
 
