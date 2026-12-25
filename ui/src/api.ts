@@ -10,6 +10,7 @@ import type {
   HubOverview,
   MacroRecord,
   PinnedMessage,
+  RailConfig,
   RuntimeKind,
   StreamTurnEvent,
   ThemeMode,
@@ -46,6 +47,12 @@ export const api = {
     jsonFetch<{ ok: boolean }>("/api/preferences/chat_settings", {
       method: "PUT",
       body: JSON.stringify({ value: settings }),
+    }),
+
+  setRailConfigPreference: (config: RailConfig) =>
+    jsonFetch<{ ok: boolean }>("/api/preferences/rail_config", {
+      method: "PUT",
+      body: JSON.stringify({ value: config }),
     }),
 
   uploadImage: (filename: string, contentType: string, dataBase64: string) =>

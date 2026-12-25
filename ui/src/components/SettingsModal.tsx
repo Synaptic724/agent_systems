@@ -12,6 +12,7 @@ interface Props {
   rightSidebarOpen: boolean;
   onToggleRightSidebar: () => void;
   isDesktop?: boolean;
+  onResetRails?: () => void;
   onClose: () => void;
 }
 
@@ -25,6 +26,7 @@ export function SettingsModal({
   rightSidebarOpen,
   onToggleRightSidebar,
   isDesktop = false,
+  onResetRails,
   onClose,
 }: Props) {
   return (
@@ -182,13 +184,21 @@ export function SettingsModal({
               />
             </label>
             <label className="chat-opt-row-inline" style={{ cursor: "pointer" }}>
-              <span>Show Left Navigation Bar (Ctrl+B)</span>
+              <span>Expand Left Navigation Bar (Ctrl+B)</span>
               <input type="checkbox" checked={leftNavOpen} onChange={onToggleLeftNav} />
             </label>
             <label className="chat-opt-row-inline" style={{ cursor: "pointer" }}>
-              <span>Show Right Status Sidebar (Ctrl+J)</span>
+              <span>Expand Right Status Sidebar (Ctrl+J)</span>
               <input type="checkbox" checked={rightSidebarOpen} onChange={onToggleRightSidebar} />
             </label>
+            {onResetRails && (
+              <div className="chat-opt-row-inline" style={{ paddingTop: 4 }}>
+                <span style={{ color: "var(--text-muted)" }}>Reset Left &amp; Right bar icons/order</span>
+                <button className="btn btn-sm" onClick={onResetRails}>
+                  Reset Rails
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

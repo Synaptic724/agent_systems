@@ -4,6 +4,60 @@ export type RuntimeKind = "claude" | "agy";
 export type ChatFontFamily = "sans" | "mono" | "serif";
 export type ChatFontSize = "sm" | "md" | "lg" | "xl";
 
+export type LeftRailItemId =
+  | "agentwatch"
+  | "messagehub"
+  | "bind"
+  | "new-group"
+  | "split"
+  | "notes"
+  | "search"
+  | "refresh";
+
+export type RightRailItemId =
+  | "infra"
+  | "runtimes"
+  | "turns"
+  | "agents"
+  | "workspace"
+  | "notes"
+  | "refresh";
+
+export interface RailConfig {
+  leftOrder: LeftRailItemId[];
+  leftHidden: LeftRailItemId[];
+  rightOrder: RightRailItemId[];
+  rightHidden: RightRailItemId[];
+}
+
+export const ALL_LEFT_RAIL_ITEMS: LeftRailItemId[] = [
+  "agentwatch",
+  "messagehub",
+  "bind",
+  "new-group",
+  "split",
+  "notes",
+  "search",
+  "refresh",
+];
+
+export const ALL_RIGHT_RAIL_ITEMS: RightRailItemId[] = [
+  "infra",
+  "runtimes",
+  "turns",
+  "agents",
+  "workspace",
+  "notes",
+  "refresh",
+];
+
+export const DEFAULT_RAIL_CONFIG: RailConfig = {
+  leftOrder: [...ALL_LEFT_RAIL_ITEMS],
+  leftHidden: ["search"],
+  rightOrder: [...ALL_RIGHT_RAIL_ITEMS],
+  rightHidden: [],
+};
+
 export interface ChatSettings {
   collapseEnabled: boolean;
   collapseOlderMinutes: number;

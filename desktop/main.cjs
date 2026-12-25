@@ -112,17 +112,6 @@ function applyThemeToWindow(win) {
   if (!win || win.isDestroyed()) return;
   const pal = getWindowPalette();
   win.setBackgroundColor(pal.bg);
-  if (process.platform === "win32" && typeof win.setTitleBarOverlay === "function") {
-    try {
-      win.setTitleBarOverlay({
-        color: pal.barBg,
-        symbolColor: pal.symbol,
-        height: 32,
-      });
-    } catch {
-      // ignore if unsupported
-    }
-  }
 }
 
 function applyThemeToAllWindows() {
@@ -141,16 +130,6 @@ function createWindow(view, bounds) {
     title: isHub ? "MessageHub — AgentCommand" : "AgentWatch — AgentCommand",
     backgroundColor: pal.bg,
     autoHideMenuBar: true,
-    ...(process.platform === "win32"
-      ? {
-          titleBarStyle: "hidden",
-          titleBarOverlay: {
-            color: pal.barBg,
-            symbolColor: pal.symbol,
-            height: 32,
-          },
-        }
-      : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
