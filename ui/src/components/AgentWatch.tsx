@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Columns2,
   ExternalLink,
+  FolderMinus,
   FolderPlus,
   Inbox,
   Link2,
@@ -1472,10 +1473,10 @@ export function AgentWatch({
                             <span className="session-name">
                               {s.label || s.discovered_title || s.session_id.slice(0, 12)}
                             </span>
-                            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                            <div className="session-hover-actions">
                               {s.session_id !== selectedId && (
                                 <button
-                                  className="btn btn-ghost btn-icon session-split-btn"
+                                  className="btn btn-ghost btn-icon session-hover-btn"
                                   style={{ padding: 2 }}
                                   title={
                                     isInSplit
@@ -1490,6 +1491,30 @@ export function AgentWatch({
                                   <Columns2 size={11} />
                                 </button>
                               )}
+                              {g.group_id !== "unsorted" && (
+                                <button
+                                  className="btn btn-ghost btn-icon session-hover-btn"
+                                  style={{ padding: 2 }}
+                                  title={`Remove from "${g.name}" (move to Unsorted Chats)`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleMoveGroupFor(s.session_id, "unsorted");
+                                  }}
+                                >
+                                  <FolderMinus size={11} />
+                                </button>
+                              )}
+                              <button
+                                className="btn btn-ghost btn-icon session-hover-btn session-unbind-btn"
+                                style={{ padding: 2 }}
+                                title="Unbind / remove chat from AgentWatch (keeps disk transcript)"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleUnbindFor(s.session_id);
+                                }}
+                              >
+                                <X size={11} />
+                              </button>
                               <span
                                 className={`dot ${
                                   sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
@@ -1535,11 +1560,24 @@ export function AgentWatch({
                     >
                       <div className="session-item-top">
                         <span className="session-name">{s.label || s.session_id.slice(0, 12)}</span>
-                        <span
-                          className={`dot ${
-                            sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
-                          }`}
-                        />
+                        <div className="session-hover-actions">
+                          <button
+                            className="btn btn-ghost btn-icon session-hover-btn session-unbind-btn"
+                            style={{ padding: 2 }}
+                            title="Unbind / remove chat from AgentWatch (keeps disk transcript)"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleUnbindFor(s.session_id);
+                            }}
+                          >
+                            <X size={11} />
+                          </button>
+                          <span
+                            className={`dot ${
+                              sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
+                            }`}
+                          />
+                        </div>
                       </div>
                       <div className="session-meta">
                         <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>

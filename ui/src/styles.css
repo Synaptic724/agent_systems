@@ -2000,13 +2000,32 @@ textarea {
   cursor: grabbing;
 }
 
-.session-split-btn {
-  opacity: 0;
-  transition: opacity 0.1s;
+.session-hover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
 }
 
-.session-item:hover .session-split-btn {
-  opacity: 1;
+.session-split-btn,
+.session-hover-btn {
+  opacity: 0;
+  transition: opacity 0.1s, color 0.1s, background 0.1s;
+}
+
+.session-item:hover .session-split-btn,
+.session-item:hover .session-hover-btn,
+.session-item.selected .session-hover-btn {
+  opacity: 0.78;
+}
+
+.session-hover-btn:hover {
+  opacity: 1 !important;
+}
+
+.session-unbind-btn:hover {
+  color: var(--red) !important;
+  background: var(--red-soft) !important;
 }
 
 .stats-pill {

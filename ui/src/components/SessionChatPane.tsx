@@ -12,6 +12,7 @@ import {
   Cpu,
   ExternalLink,
   Eye,
+  FolderMinus,
   Gauge,
   ImagePlus,
   KeyRound,
@@ -784,6 +785,18 @@ export function SessionChatPane({
                   <span>Copy Full Session ID</span>
                 </button>
                 <div className="hdr-more-sep" />
+                {session.group_id && session.group_id !== "unsorted" && (
+                  <button
+                    className="hdr-more-item"
+                    onClick={() => {
+                      setShowHeaderMenu(false);
+                      onMoveGroup("unsorted");
+                    }}
+                  >
+                    <FolderMinus size={14} />
+                    <span>Remove from Group (→ Unsorted)</span>
+                  </button>
+                )}
                 <button
                   className="hdr-more-item danger"
                   onClick={() => {
