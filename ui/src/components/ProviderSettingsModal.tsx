@@ -22,9 +22,16 @@ import {
   Zap,
 } from "lucide-react";
 import { api } from "../api";
-import type { ModelsCatalog, ProviderOverview } from "../types";
+import type {
+  ModelsCatalog,
+  ProviderBillingConfig,
+  ProviderBillingMode,
+  ProviderOverview,
+} from "../types";
 
 interface Props {
+  providerBilling: ProviderBillingConfig;
+  onProviderBillingChange: (patch: Partial<ProviderBillingConfig>) => void;
   onClose: () => void;
 }
 
@@ -50,7 +57,17 @@ function usageColorClass(usedPct: number): string {
   return "ok";
 }
 
-export function ProviderSettingsModal({ onClose }: Props) {
+function billingModeLabel(mode: ProviderBillingMode): string {
+  if (mode === "api") return "API (Pay-Per-Token)";
+  if (mode === "local") return "Local (Free)";
+  return "Monthly Plan";
+}
+
+export function ProviderSettingsModal({
+  providerBilling,
+  onProviderBillingChange,
+  onClose,
+}: Props) {
   const [provider, setProvider] = useState<ProviderId>("antigravity");
   const [subTab, setSubTab] = useState<SubTab>("usage");
   const [data, setData] = useState<ProviderOverview | null>(null);
@@ -647,6 +664,40 @@ export function ProviderSettingsModal({ onClose }: Props) {
 
                     <section className="provider-card">
                       <div className="provider-card-header">
+                        <strong>Billing &amp; Plan Mode</strong>
+                        <span className="badge badge-dm">
+                          {billingModeLabel(providerBilling.agy)}
+                        </span>
+                      </div>
+                      <div className="chat-opt-segmented">
+                        {(
+                          [
+                            ["subscription", "Monthly Plan"],
+                            ["api", "Pay-Per-Token API"],
+                          ] as Array<[ProviderBillingMode, string]>
+                        ).map(([mode, lbl]) => (
+                          <button
+                            key={mode}
+                            className={`chat-opt-seg-btn ${
+                              providerBilling.agy === mode ? "active" : ""
+                            }`}
+                            onClick={() => {
+                              onProviderBillingChange({ agy: mode });
+                              showNotice(`Antigravity billing set to ${lbl}.`);
+                            }}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="provider-footnote">
+                        Monthly Plan hides per-message dollar costs in chat bubbles. Switch to
+                        Pay-Per-Token API if you run on consumption / PAYG billing.
+                      </div>
+                    </section>
+
+                    <section className="provider-card">
+                      <div className="provider-card-header">
                         <strong>CLI Settings (~/.gemini/antigravity-cli/settings.json)</strong>
                         <button
                           className="btn btn-sm btn-primary"
@@ -975,9 +1026,13 @@ export function ProviderSettingsModal({ onClose }: Props) {
                                   </span>
                                 </div>
                                 <div className="ctx-stat">
-                                  <span className="ctx-stat-k">API-Equiv Value</span>
+                                  <span className="ctx-stat-k">
+                                    {providerBilling.claude === "api" ? "Est. API Spend" : "Plan Billing"}
+                                  </span>
                                   <span className="ctx-stat-v">
-                                    {formatUsd(claudeUsage.window_5h.estimated_cost_usd)}
+                                    {providerBilling.claude === "api"
+                                      ? formatUsd(claudeUsage.window_5h.estimated_cost_usd)
+                                      : "Monthly Plan"}
                                   </span>
                                 </div>
                                 <div className="ctx-stat">
@@ -1024,9 +1079,13 @@ export function ProviderSettingsModal({ onClose }: Props) {
                                   </span>
                                 </div>
                                 <div className="ctx-stat">
-                                  <span className="ctx-stat-k">API-Equiv Value</span>
+                                  <span className="ctx-stat-k">
+                                    {providerBilling.claude === "api" ? "Est. API Spend" : "Plan Billing"}
+                                  </span>
                                   <span className="ctx-stat-v">
-                                    {formatUsd(claudeUsage.window_7d.estimated_cost_usd)}
+                                    {providerBilling.claude === "api"
+                                      ? formatUsd(claudeUsage.window_7d.estimated_cost_usd)
+                                      : "Monthly Plan"}
                                   </span>
                                 </div>
                                 <div className="ctx-stat">
@@ -1080,8 +1139,10 @@ export function ProviderSettingsModal({ onClose }: Props) {
                                       />
                                     </div>
                                     <span className="model-breakdown-stats">
-                                      {formatCompact(m.tokens)} · {m.calls.toLocaleString()} ·{" "}
-                                      {formatUsd(m.cost_usd)}
+                                      {formatCompact(m.tokens)} · {m.calls.toLocaleString()} calls
+                                      {providerBilling.claude === "api"
+                                        ? ` · ${formatUsd(m.cost_usd)}`
+                                        : ""}
                                     </span>
                                   </div>
                                 );
@@ -1156,6 +1217,42 @@ export function ProviderSettingsModal({ onClose }: Props) {
                               : "none"}
                           </span>
                         </div>
+                      </div>
+                    </section>
+
+                    <section className="provider-card">
+                      <div className="provider-card-header">
+                        <strong>Billing &amp; Plan Mode</strong>
+                        <span className="badge badge-dm">
+                          {billingModeLabel(providerBilling.claude)}
+                        </span>
+                      </div>
+                      <div className="chat-opt-segmented">
+                        {(
+                          [
+                            ["subscription", "Monthly Plan (Pro / Max)"],
+                            ["api", "Pay-Per-Token API"],
+                          ] as Array<[ProviderBillingMode, string]>
+                        ).map(([mode, lbl]) => (
+                          <button
+                            key={mode}
+                            className={`chat-opt-seg-btn ${
+                              providerBilling.claude === mode ? "active" : ""
+                            }`}
+                            onClick={() => {
+                              onProviderBillingChange({ claude: mode });
+                              showNotice(`Claude Code billing set to ${lbl}.`);
+                            }}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="provider-footnote">
+                        On <strong>Monthly Plan</strong>, per-turn <code>$</code> estimates are
+                        hidden from chat bubbles and Usage cards. Switch to{" "}
+                        <strong>Pay-Per-Token API</strong> if you authenticate with an Anthropic API
+                        key.
                       </div>
                     </section>
 
@@ -1271,6 +1368,32 @@ export function ProviderSettingsModal({ onClose }: Props) {
                   </div>
 
                   <div className="field">
+                    <label>Billing Mode</label>
+                    <div className="chat-opt-segmented">
+                      {(
+                        [
+                          ["api", "Pay-Per-Token API"],
+                          ["subscription", "Monthly Plan"],
+                          ["local", "Local (Free)"],
+                        ] as Array<[ProviderBillingMode, string]>
+                      ).map(([mode, lbl]) => (
+                        <button
+                          key={mode}
+                          className={`chat-opt-seg-btn ${
+                            providerBilling.opencode === mode ? "active" : ""
+                          }`}
+                          onClick={() => {
+                            onProviderBillingChange({ opencode: mode });
+                            showNotice(`OpenCode billing set to ${lbl}.`);
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="field">
                     <label>OpenCode Headless Server URL (loopback)</label>
                     <input
                       className="input"
@@ -1364,6 +1487,31 @@ export function ProviderSettingsModal({ onClose }: Props) {
                       <Save size={12} />
                       {savingEndpoint ? "Checking..." : "Save & Check Studio"}
                     </button>
+                  </div>
+
+                  <div className="field">
+                    <label>Billing Mode</label>
+                    <div className="chat-opt-segmented">
+                      {(
+                        [
+                          ["local", "Local GPU (Free)"],
+                          ["api", "Metered API"],
+                        ] as Array<[ProviderBillingMode, string]>
+                      ).map(([mode, lbl]) => (
+                        <button
+                          key={mode}
+                          className={`chat-opt-seg-btn ${
+                            providerBilling.unsloth === mode ? "active" : ""
+                          }`}
+                          onClick={() => {
+                            onProviderBillingChange({ unsloth: mode });
+                            showNotice(`Unsloth billing set to ${lbl}.`);
+                          }}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   <div className="field">

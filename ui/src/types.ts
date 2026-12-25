@@ -1,6 +1,23 @@
 export type ThemeMode = "system" | "dark" | "light";
 export type AppView = "agentwatch" | "messagehub";
 export type RuntimeKind = "claude" | "agy";
+export type ProviderBillingMode = "subscription" | "api" | "local";
+
+export interface ProviderBillingConfig {
+  agy: ProviderBillingMode;
+  claude: ProviderBillingMode;
+  opencode: ProviderBillingMode;
+  unsloth: ProviderBillingMode;
+  codex: ProviderBillingMode;
+}
+
+export const DEFAULT_PROVIDER_BILLING: ProviderBillingConfig = {
+  agy: "subscription",
+  claude: "subscription",
+  opencode: "api",
+  unsloth: "local",
+  codex: "subscription",
+};
 export type ChatFontFamily = "sans" | "mono" | "serif";
 export type ChatFontSize = "sm" | "md" | "lg" | "xl";
 

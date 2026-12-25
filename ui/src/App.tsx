@@ -15,6 +15,7 @@ import { api } from "./api";
 import {
   ALL_LEFT_RAIL_ITEMS,
   DEFAULT_CHAT_SETTINGS,
+  DEFAULT_PROVIDER_BILLING,
   DEFAULT_RAIL_CONFIG,
 } from "./types";
 import type {
@@ -22,6 +23,7 @@ import type {
   ChatSettings,
   HealthResponse,
   LeftRailItemId,
+  ProviderBillingConfig,
   RailConfig,
   ThemeMode,
 } from "./types";
@@ -107,6 +109,16 @@ function loadInitialRailConfig(): RailConfig {
   return { ...DEFAULT_RAIL_CONFIG };
 }
 
+function loadInitialProviderBilling(): ProviderBillingConfig {
+  try {
+    const raw = window.localStorage.getItem("agentcommand.provider_billing");
+    if (raw) return { ...DEFAULT_PROVIDER_BILLING, ...JSON.parse(raw) };
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_PROVIDER_BILLING };
+}
+
 function resolveTheme(mode: ThemeMode): "light" | "dark" {
   if (mode === "light" || mode === "dark") return mode;
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
@@ -117,6 +129,9 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(getInitialTheme);
   const [chatSettings, setChatSettings] = useState<ChatSettings>(loadInitialChatSettings);
   const [railConfig, setRailConfig] = useState<RailConfig>(loadInitialRailConfig);
+  const [providerBilling, setProviderBilling] = useState<ProviderBillingConfig>(
+    loadInitialProviderBilling
+  );
   const [leftNavOpen, setLeftNavOpen] = useState<boolean>(() =>
     getInitialBool("agentcommand.left_nav_open", true)
   );
@@ -328,6 +343,14 @@ export default function App() {
             return merged;
           });
         }
+        const savedBilling = res.preferences?.provider_billing;
+        if (savedBilling && typeof savedBilling === "object") {
+          setProviderBilling((prev) => {
+            const merged = { ...prev, ...(savedBilling as Partial<ProviderBillingConfig>) };
+            window.localStorage.setItem("agentcommand.provider_billing", JSON.stringify(merged));
+            return merged;
+          });
+        }
       })
       .catch(() => {});
   }, []);
@@ -366,6 +389,15 @@ export default function App() {
       const next = { ...prev, ...patch };
       window.localStorage.setItem("agentcommand.rail_config", JSON.stringify(next));
       api.setRailConfigPreference(next).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleProviderBillingChange = useCallback((patch: Partial<ProviderBillingConfig>) => {
+    setProviderBilling((prev) => {
+      const next = { ...prev, ...patch };
+      window.localStorage.setItem("agentcommand.provider_billing", JSON.stringify(next));
+      api.setProviderBillingPreference(next).catch(() => {});
       return next;
     });
   }, []);
@@ -725,6 +757,7 @@ export default function App() {
               <AgentWatch
                 refreshTick={refreshTick}
                 chatSettings={chatSettings}
+                providerBilling={providerBilling}
                 onChatSettingsChange={handleChatSettingsChange}
                 pendingRelay={pendingRelay}
                 onRelayHandled={() => setPendingRelay(null)}
@@ -791,7 +824,11 @@ export default function App() {
       )}
 
       {showProviderSettingsModal && (
-        <ProviderSettingsModal onClose={() => setShowProviderSettingsModal(false)} />
+        <ProviderSettingsModal
+          providerBilling={providerBilling}
+          onProviderBillingChange={handleProviderBillingChange}
+          onClose={() => setShowProviderSettingsModal(false)}
+        />
       )}
 
       {showSettingsModal && (

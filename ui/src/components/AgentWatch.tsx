@@ -32,6 +32,7 @@ import type {
   DiscoveredSession,
   ModelsCatalog,
   PinnedMessage,
+  ProviderBillingConfig,
   RuntimeKind,
   SessionContextInfo,
   TranscriptTurn,
@@ -41,6 +42,7 @@ import type {
 interface Props {
   refreshTick: number;
   chatSettings: ChatSettings;
+  providerBilling: ProviderBillingConfig;
   onChatSettingsChange: (patch: Partial<ChatSettings>) => void;
   pendingRelay?: RelayPayload | null;
   onRelayHandled?: () => void;
@@ -55,6 +57,7 @@ const GROUP_COLORS = ["#d97757", "#4f86f7", "#3aa86b", "#9b6dff", "#e59a2d", "#d
 export function AgentWatch({
   refreshTick,
   chatSettings,
+  providerBilling,
   onChatSettingsChange,
   pendingRelay,
   onRelayHandled,
@@ -1241,6 +1244,7 @@ export function AgentWatch({
         claudeAuth={claudeAuth}
         claudeLoginMsg={claudeLoginMsg}
         chatSettings={chatSettings}
+        billingMode={providerBilling[session.runtime]}
         refreshTick={refreshTick}
         nowMs={nowMs}
         onDraftChange={(val) => setDraftsBySession((prev) => ({ ...prev, [sid]: val }))}

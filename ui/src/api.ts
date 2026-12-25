@@ -12,6 +12,7 @@ import type {
   MacroRecord,
   ModelsCatalog,
   PinnedMessage,
+  ProviderBillingConfig,
   ProviderOverview,
   RailConfig,
   RuntimeKind,
@@ -114,6 +115,12 @@ export const api = {
     jsonFetch<{ ok: boolean }>("/api/preferences/rail_config", {
       method: "PUT",
       body: JSON.stringify({ value: config }),
+    }),
+
+  setProviderBillingPreference: (billing: ProviderBillingConfig) =>
+    jsonFetch<{ ok: boolean }>("/api/preferences/provider_billing", {
+      method: "PUT",
+      body: JSON.stringify({ value: billing }),
     }),
 
   uploadImage: (filename: string, contentType: string, dataBase64: string) =>

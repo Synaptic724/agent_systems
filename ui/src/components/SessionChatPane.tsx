@@ -46,6 +46,7 @@ import type {
   ClaudeAuthStatus,
   ModelsCatalog,
   PinnedMessage,
+  ProviderBillingMode,
   SessionContextInfo,
   TranscriptTurn,
   TurnStats,
@@ -78,6 +79,7 @@ interface Props {
   claudeAuth: ClaudeAuthStatus | null;
   claudeLoginMsg: string;
   chatSettings: ChatSettings;
+  billingMode?: ProviderBillingMode;
   refreshTick: number;
   nowMs: number;
   onDraftChange: (val: string) => void;
@@ -124,7 +126,7 @@ function formatBytes(b: number): string {
   return `${b} B`;
 }
 
-function formatTurnStats(stats?: TurnStats): string {
+function formatTurnStats(stats?: TurnStats, showDollarCost = false): string {
   if (!stats) return "";
   const parts: string[] = [];
   if (typeof stats.total_tokens === "number" && stats.total_tokens > 0) {
@@ -137,7 +139,7 @@ function formatTurnStats(stats?: TurnStats): string {
   if (typeof stats.duration_seconds === "number" && stats.duration_seconds > 0) {
     parts.push(`${stats.duration_seconds.toFixed(1)}s`);
   }
-  if (typeof stats.cost_usd === "number" && stats.cost_usd > 0) {
+  if (showDollarCost && typeof stats.cost_usd === "number" && stats.cost_usd > 0) {
     parts.push(`$${stats.cost_usd.toFixed(stats.cost_usd < 0.01 ? 4 : 2)}`);
   }
   return parts.join(" · ");
@@ -194,6 +196,7 @@ export function SessionChatPane({
   claudeAuth,
   claudeLoginMsg,
   chatSettings,
+  billingMode = "subscription",
   refreshTick,
   nowMs,
   onDraftChange,
@@ -957,7 +960,8 @@ export function SessionChatPane({
               .replace(/\s+/g, " ")
               .trim();
             const relTime = formatRelativeAge(t.timestamp, nowMs);
-            const statsText = t.role === "assistant" ? formatTurnStats(t.stats) : "";
+            const statsText =
+              t.role === "assistant" ? formatTurnStats(t.stats, billingMode === "api") : "";
             const isPinned = Boolean(pinMapByKey[key]);
             return (
               <div
