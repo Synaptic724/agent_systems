@@ -1314,34 +1314,53 @@ export function SessionChatPane({
                       <span>Session Default</span>
                       {!session.model && <Check size={12} />}
                     </button>
-                    {families.map((f) => {
-                      const isActive =
-                        session.model === f.id || session.model.startsWith(`${f.id}-`);
-                      return (
-                        <button
-                          key={f.id}
-                          className={`model-opt-btn ${isActive ? "active" : ""}`}
-                          onClick={() => {
-                            setComposerPopover("none");
-                            void onQuickModelSelect(f.id);
-                          }}
-                        >
-                          <span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                            <span>{f.label}</span>
-                            <span
-                              style={{
-                                fontSize: 10.5,
-                                fontFamily: "var(--font-mono)",
-                                color: "var(--text-faint)",
-                              }}
-                            >
-                              {f.provider} · {f.id}
+                    {(() => {
+                      const mainFams = families.filter((f) => (f.section || "main") === "main");
+                      const moreFams = families.filter((f) => f.section === "overflow");
+                      const renderModelOpt = (f: (typeof families)[number]) => {
+                        const isActive =
+                          session.model === f.id || session.model.startsWith(`${f.id}-`);
+                        return (
+                          <button
+                            key={f.id}
+                            className={`model-opt-btn ${isActive ? "active" : ""}`}
+                            title={f.description || `${f.provider} · ${f.id}`}
+                            onClick={() => {
+                              setComposerPopover("none");
+                              void onQuickModelSelect(f.id);
+                            }}
+                          >
+                            <span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                              <span>{f.label}</span>
+                              <span
+                                style={{
+                                  fontSize: 10.5,
+                                  fontFamily: "var(--font-mono)",
+                                  color: "var(--text-faint)",
+                                }}
+                              >
+                                {f.provider} · {f.id}
+                              </span>
                             </span>
-                          </span>
-                          {isActive && <Check size={12} />}
-                        </button>
+                            {isActive && <Check size={12} />}
+                          </button>
+                        );
+                      };
+                      return (
+                        <>
+                          {moreFams.length > 0 && (
+                            <div className="model-section-label">Core Models</div>
+                          )}
+                          {mainFams.map(renderModelOpt)}
+                          {moreFams.length > 0 && (
+                            <>
+                              <div className="model-section-label">More Models (5.5 / 5 / 4.x)</div>
+                              {moreFams.map(renderModelOpt)}
+                            </>
+                          )}
+                        </>
                       );
-                    })}
+                    })()}
                   </div>
                 )}
               </div>

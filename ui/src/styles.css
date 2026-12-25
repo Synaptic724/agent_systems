@@ -3109,6 +3109,15 @@ textarea {
   font-weight: 600;
 }
 
+.model-section-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+  padding: 6px 6px 2px;
+}
+
 /* Create New Session Modal: Target Runtime Picker */
 .runtime-picker-grid {
   display: grid;

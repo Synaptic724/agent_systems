@@ -265,7 +265,8 @@ class SessionBridge:
         if runtime == "claude":
             if m and not m.lower().endswith("[1m]"):
                 ml = m.lower()
-                if ml in ("opus", "sonnet", "fable") or ml.startswith(("claude-opus-", "claude-sonnet-")):
+                # Bare aliases get explicit [1m]; full catalog IDs (e.g. claude-opus-5-6) are natively 1M
+                if ml in ("opus", "sonnet", "fable"):
                     m = f"{m}[1m]"
             return m, eff
 

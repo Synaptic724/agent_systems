@@ -130,19 +130,25 @@ export interface ModelFamily {
   id: string;
   label: string;
   provider: string;
+  section?: string;
+  description?: string;
   efforts: string[];
+  default_effort?: string;
   variants?: Record<string, string>;
   context_limit: number;
+  max_output_tokens?: number;
 }
 
 export interface ModelsCatalog {
   ok: boolean;
   max_context_tokens: number;
   agy: {
+    source?: string;
     families: ModelFamily[];
     efforts: string[];
   };
   claude: {
+    source?: string;
     families: ModelFamily[];
     efforts: string[];
   };

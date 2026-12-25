@@ -906,7 +906,9 @@ export function AgentWatch({
     setNewSessLabel("");
     const hasUnsorted = groups.some((g) => g.group_id === "unsorted");
     setNewSessGroupId(hasUnsorted ? "unsorted" : groups[0]?.group_id || "default");
-    setNewSessModel(defaultRuntime === "claude" ? "opus[1m]" : "");
+    setNewSessModel(
+      defaultRuntime === "claude" ? modelsCatalog?.claude.families?.[0]?.id || "claude-opus-5-6" : ""
+    );
     setNewSessEffort("");
     setNewSessCwd(selectedSession?.cwd || "C:\\Users\\Mark\\Desktop\\MyRepos\\agent_systems");
     setNewSessAgentId("");
@@ -1762,7 +1764,7 @@ export function AgentWatch({
                         className={`runtime-pick-card ${newSessRuntime === "claude" ? "active" : ""}`}
                         onClick={() => {
                           setNewSessRuntime("claude");
-                          setNewSessModel("opus[1m]");
+                          setNewSessModel(modelsCatalog?.claude.families?.[0]?.id || "claude-opus-5-6");
                           setNewSessEffort("");
                         }}
                       >
@@ -1771,7 +1773,7 @@ export function AgentWatch({
                           <strong>Claude Code</strong>
                         </div>
                         <span className="runtime-pick-sub">
-                          Opus / Sonnet / Fable · 1M max context enforced
+                          Opus 5.6 / Fable 5.2 / Sonnet 5.6 / 5.5 · 1M max context
                         </span>
                       </button>
                     </div>
@@ -1823,11 +1825,35 @@ export function AgentWatch({
                             ? "Claude Default (1M Max)"
                             : "Antigravity Default (1M Max)"}
                         </option>
-                        {familyList.map((f) => (
-                          <option key={f.id} value={f.id}>
-                            {f.provider} · {f.label}
-                          </option>
-                        ))}
+                        {(() => {
+                          const mainF = familyList.filter((f) => (f.section || "main") === "main");
+                          const moreF = familyList.filter((f) => f.section === "overflow");
+                          if (moreF.length === 0) {
+                            return mainF.map((f) => (
+                              <option key={f.id} value={f.id}>
+                                {f.provider} · {f.label}
+                              </option>
+                            ));
+                          }
+                          return (
+                            <>
+                              <optgroup label="Core Models">
+                                {mainF.map((f) => (
+                                  <option key={f.id} value={f.id}>
+                                    {f.label} ({f.id})
+                                  </option>
+                                ))}
+                              </optgroup>
+                              <optgroup label="More Models (5.5 / 5 / 4.x)">
+                                {moreF.map((f) => (
+                                  <option key={f.id} value={f.id}>
+                                    {f.label} ({f.id})
+                                  </option>
+                                ))}
+                              </optgroup>
+                            </>
+                          );
+                        })()}
                       </select>
                     </div>
                     <div className="field">

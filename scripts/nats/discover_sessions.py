@@ -563,8 +563,129 @@ def infer_model_display(model_id: str, runtime: str) -> tuple[str, str, str]:
     return provider, name, inferred_effort
 
 
+def _load_claude_catalog_models() -> tuple[list[dict[str, Any]], str]:
+    """Load live 1M-context Claude Code models from ``~/.claude/cache/model-catalog/``.
+
+    Reads Claude Code's own server-synced ``*-cc.json`` (or ``*-ccd.json``) catalog
+    so new model releases (e.g. Opus 5.6, Sonnet 5.6, Fable 5.2, Haiku 5.5, 5.5,
+    5.x, 4.x) appear dynamically without hardcoding. Excludes deprecated models and
+    models below 1,000,000 context tokens.
+    """
+    catalog_dir = Path.home() / ".claude" / "cache" / "model-catalog"
+    candidates: list[Path] = []
+    if catalog_dir.is_dir():
+        cc_files = sorted(
+            catalog_dir.glob("*-cc.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        ccd_files = sorted(
+            catalog_dir.glob("*-ccd.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        candidates = [*cc_files, *ccd_files]
+
+    for cpath in candidates:
+        try:
+            raw = json.loads(cpath.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        models_raw = ((raw.get("catalog") or {}).get("config") or {}).get("models")
+        if not isinstance(models_raw, list) or not models_raw:
+            continue
+
+        entries: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for item in models_raw:
+            if not isinstance(item, dict):
+                continue
+            mid = str(item.get("id") or "").strip()
+            if not mid or mid in seen:
+                continue
+            section = str(item.get("section") or "overflow").strip().lower()
+            if section == "deprecated":
+                continue
+            rt = item.get("runtime") if isinstance(item.get("runtime"), dict) else {}
+            ctx_limit = int(rt.get("max_input_tokens") or 0)
+            if ctx_limit < MAX_CONTEXT_TOKENS:
+                continue
+            efforts_raw = rt.get("effort_levels")
+            efforts = (
+                [str(e).lower() for e in efforts_raw if isinstance(e, str)]
+                if isinstance(efforts_raw, list) and efforts_raw
+                else ["low", "medium", "high", "xhigh", "max"]
+            )
+            name = str(item.get("name") or "").strip()
+            pretty_label = f"Claude {name}" if name and not name.lower().startswith("claude") else (name or mid)
+            entries.append(
+                {
+                    "id": mid,
+                    "label": pretty_label,
+                    "provider": "Claude",
+                    "section": "main" if section == "main" else "overflow",
+                    "description": str(item.get("description") or "").strip(),
+                    "efforts": efforts,
+                    "default_effort": str(rt.get("default_effort") or ""),
+                    "context_limit": ctx_limit,
+                    "max_output_tokens": int(rt.get("max_output_tokens") or 0),
+                }
+            )
+            seen.add(mid)
+
+        if entries:
+            # Keep main/core models first, then overflow models in catalog order
+            entries.sort(key=lambda e: 0 if e["section"] == "main" else 1)
+            return entries, f"claude-cache:{cpath.name}"
+
+    # Fallback only when Claude Code has never populated ~/.claude/cache/model-catalog/
+    fallback = [
+        {
+            "id": "opus[1m]",
+            "label": "Claude Opus (1M Max)",
+            "provider": "Claude",
+            "section": "main",
+            "description": "Latest Opus alias (1M context)",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "default_effort": "medium",
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+        {
+            "id": "sonnet[1m]",
+            "label": "Claude Sonnet (1M Max)",
+            "provider": "Claude",
+            "section": "main",
+            "description": "Latest Sonnet alias (1M context)",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "default_effort": "medium",
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+        {
+            "id": "fable[1m]",
+            "label": "Claude Fable (1M Max)",
+            "provider": "Claude",
+            "section": "main",
+            "description": "Latest Fable alias (1M context)",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "default_effort": "medium",
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+        {
+            "id": "claude-haiku-5-5",
+            "label": "Claude Haiku 5.5",
+            "provider": "Claude",
+            "section": "main",
+            "description": "Fast 1M Haiku model",
+            "efforts": ["low", "medium", "high", "xhigh", "max"],
+            "default_effort": "medium",
+            "context_limit": MAX_CONTEXT_TOKENS,
+        },
+    ]
+    return fallback, "fallback"
+
+
 def list_available_models() -> dict[str, Any]:
-    """Discover real models from ``agy models`` and Claude Code's 1M-max aliases."""
+    """Discover real models from ``agy models`` and Claude Code's live model-catalog cache."""
     agy_entries: list[dict[str, Any]] = []
     agy_families: dict[str, dict[str, Any]] = {}
     agy_exe = find_agy_exe()
@@ -606,6 +727,7 @@ def list_available_models() -> dict[str, Any]:
                         "id": fam_key,
                         "label": pretty_base,
                         "provider": provider,
+                        "section": "main",
                         "efforts": [],
                         "variants": {},
                         "context_limit": MAX_CONTEXT_TOKENS,
@@ -623,46 +745,19 @@ def list_available_models() -> dict[str, Any]:
     for fam in agy_families.values():
         fam["efforts"].sort(key=lambda x: effort_order.get(x, 99))
 
-    claude_models = [
-        {
-            "id": "opus[1m]",
-            "label": "Claude Opus (1M Max)",
-            "provider": "Claude",
-            "efforts": ["low", "medium", "high", "xhigh", "max"],
-            "context_limit": MAX_CONTEXT_TOKENS,
-        },
-        {
-            "id": "sonnet[1m]",
-            "label": "Claude Sonnet (1M Max)",
-            "provider": "Claude",
-            "efforts": ["low", "medium", "high", "xhigh", "max"],
-            "context_limit": MAX_CONTEXT_TOKENS,
-        },
-        {
-            "id": "fable[1m]",
-            "label": "Claude Fable (1M Max)",
-            "provider": "Claude",
-            "efforts": ["low", "medium", "high", "xhigh", "max"],
-            "context_limit": MAX_CONTEXT_TOKENS,
-        },
-        {
-            "id": "haiku",
-            "label": "Claude Haiku (Fast)",
-            "provider": "Claude",
-            "efforts": ["low", "medium", "high"],
-            "context_limit": MAX_CONTEXT_TOKENS,
-        },
-    ]
+    claude_models, claude_source = _load_claude_catalog_models()
 
     return {
         "ok": True,
         "max_context_tokens": MAX_CONTEXT_TOKENS,
         "agy": {
+            "source": "agy-cli" if agy_entries else "unavailable",
             "families": list(agy_families.values()),
             "raw": agy_entries,
             "efforts": ["low", "medium", "high", "xhigh", "max"],
         },
         "claude": {
+            "source": claude_source,
             "families": claude_models,
             "efforts": ["low", "medium", "high", "xhigh", "max"],
         },
