@@ -74,6 +74,7 @@ def _slugify_group(name: str) -> str:
 
 store = pg_store.PgMessageStore()
 bridge = session_bridge.SessionBridge()
+_SERVER_STARTED_AT = datetime.now(timezone.utc).isoformat()
 _discover_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 _models_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 
@@ -266,6 +267,7 @@ async def api_health() -> dict[str, Any]:
     return {
         "ok": bool(pg_health.get("connected")) and nats_ok,
         "pid": os.getpid(),
+        "started_at": _SERVER_STARTED_AT,
         "python": {
             "version": sys.version.split()[0],
             "free_threaded": bool(callable(gil_fn) and not gil_fn()),
