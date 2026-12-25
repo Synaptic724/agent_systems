@@ -16,7 +16,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 from typing import Any, Optional
+
+_TRANSCRIPT_CACHE_LOCK = threading.Lock()
+_TRANSCRIPT_CACHE: dict[tuple[str, int, int, int], list[dict[str, Any]]] = {}
 
 VERSION_SPLIT_RE = re.compile(r"(\d+)")
 
@@ -66,6 +70,53 @@ def _read_head_and_tail_lines(path: Path, head_bytes: int = 16384, tail_bytes: i
         if len(tail_lines) > 1:
             tail_lines = tail_lines[1:]
         return head_lines, tail_lines
+
+
+def _read_matching_tail_lines(
+    path: Path,
+    markers: tuple[bytes, ...],
+    *,
+    exclude_markers: tuple[bytes, ...] = (),
+    want_lines: int = 400,
+    max_scan_bytes: int = 96 * 1024 * 1024,
+    chunk_bytes: int = 4 * 1024 * 1024,
+) -> list[str]:
+    """Scan backwards from EOF in bounded chunks, keeping only lines matching ``markers``.
+
+    Avoids losing conversation turns when large Claude/AGY transcripts contain
+    multi-megabyte ``api-request-blob`` or tool-output records at the tail.
+    Returns matching lines in chronological order (oldest -> newest).
+    """
+    size = path.stat().st_size
+    if size <= 0:
+        return []
+    pos = size
+    scanned = 0
+    leftover = b""
+    matched_rev: list[bytes] = []
+
+    with path.open("rb") as fh:
+        while pos > 0 and scanned < max_scan_bytes and len(matched_rev) < want_lines:
+            read_sz = min(chunk_bytes, pos)
+            pos -= read_sz
+            scanned += read_sz
+            fh.seek(pos)
+            buf = fh.read(read_sz) + leftover
+            lines = buf.split(b"\n")
+            leftover = lines[0] if pos > 0 else b""
+            segment = lines[1:] if pos > 0 else lines
+            for raw in reversed(segment):
+                if not raw:
+                    continue
+                if exclude_markers and any(ex in raw for ex in exclude_markers):
+                    continue
+                if any(m in raw for m in markers):
+                    matched_rev.append(raw)
+                    if len(matched_rev) >= want_lines:
+                        break
+
+    matched_rev.reverse()
+    return [raw.decode("utf-8", errors="replace") for raw in matched_rev]
 
 
 def _extract_claude_text(content: Any) -> tuple[str, list[str]]:
@@ -382,7 +433,12 @@ def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]
     )
     if not tpath.exists():
         return []
-    _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=524288)
+    tail_lines = _read_matching_tail_lines(
+        tpath,
+        (b"USER_INPUT", b"PLANNER_RESPONSE"),
+        want_lines=max(160, limit * 8),
+        max_scan_bytes=64 * 1024 * 1024,
+    )
     turns: list[dict[str, Any]] = []
     for line in tail_lines:
         if not line.strip():
@@ -463,7 +519,24 @@ def read_claude_transcript(session_id: str, limit: int = 50) -> list[dict[str, A
     tpath = _find_claude_transcript_path(session_id)
     if tpath is None or not tpath.exists():
         return []
-    _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=524288)
+    try:
+        st = tpath.stat()
+    except OSError:
+        return []
+    cache_key = (str(tpath), st.st_mtime_ns, st.st_size, max(1, limit))
+    with _TRANSCRIPT_CACHE_LOCK:
+        cached = _TRANSCRIPT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
+    # Scan backwards past multi-MB api-request-blob and tool_result lines so even 1.4 GB sessions return rich history
+    tail_lines = _read_matching_tail_lines(
+        tpath,
+        (b'"type":"user"', b'"type":"assistant"', b'"type": "user"', b'"type": "assistant"'),
+        exclude_markers=(b'"tool_result"',),
+        want_lines=max(3500, limit * 35),
+        max_scan_bytes=256 * 1024 * 1024,
+    )
     turns: list[dict[str, Any]] = []
     for line in tail_lines:
         if not line.strip():
@@ -509,7 +582,12 @@ def read_claude_transcript(session_id: str, limit: int = 50) -> list[dict[str, A
                 "timestamp": str(obj.get("timestamp") or ""),
             }
         )
-    return _coalesce_turns(turns)[-max(1, limit) :]
+    result_turns = _coalesce_turns(turns)[-max(1, limit) :]
+    with _TRANSCRIPT_CACHE_LOCK:
+        if len(_TRANSCRIPT_CACHE) >= 24:
+            _TRANSCRIPT_CACHE.pop(next(iter(_TRANSCRIPT_CACHE)))
+        _TRANSCRIPT_CACHE[cache_key] = result_turns
+    return result_turns
 
 
 def read_transcript(runtime: str, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -810,7 +888,12 @@ def read_session_context(runtime: str, session_id: str) -> dict[str, Any]:
         stat = tpath.stat()
         result["transcript_bytes"] = stat.st_size
         result["last_updated"] = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
-        _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=262144)
+        tail_lines = _read_matching_tail_lines(
+            tpath,
+            (b"PLANNER_RESPONSE",),
+            want_lines=20,
+            max_scan_bytes=32 * 1024 * 1024,
+        )
         for line in reversed(tail_lines):
             if not line.strip():
                 continue
@@ -855,7 +938,12 @@ def read_session_context(runtime: str, session_id: str) -> dict[str, Any]:
         stat = tpath.stat()
         result["transcript_bytes"] = stat.st_size
         result["last_updated"] = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
-        _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=262144)
+        tail_lines = _read_matching_tail_lines(
+            tpath,
+            (b'"type":"assistant"', b'"type": "assistant"'),
+            want_lines=25,
+            max_scan_bytes=48 * 1024 * 1024,
+        )
         for line in reversed(tail_lines):
             if not line.strip():
                 continue

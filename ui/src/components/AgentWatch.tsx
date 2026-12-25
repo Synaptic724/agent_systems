@@ -41,6 +41,7 @@ import type {
 
 interface Props {
   refreshTick: number;
+  isActive?: boolean;
   chatSettings: ChatSettings;
   providerBilling: ProviderBillingConfig;
   onChatSettingsChange: (patch: Partial<ChatSettings>) => void;
@@ -56,6 +57,7 @@ const GROUP_COLORS = ["#d97757", "#4f86f7", "#3aa86b", "#9b6dff", "#e59a2d", "#d
 
 export function AgentWatch({
   refreshTick,
+  isActive = true,
   chatSettings,
   providerBilling,
   onChatSettingsChange,
@@ -351,13 +353,15 @@ export function AgentWatch({
   }, [splitSessionId, selectedId, refreshTick, loadPins, loadSessionContext]);
 
   const loadTranscript = useCallback(
-    async (sid: string, retryAttempt = 0) => {
+    async (sid: string, retryAttempt = 0, silent = false) => {
       if (!sid) return;
       if (streamingRef.current[sid]) return;
-      setLoadingBySession((prev) => ({ ...prev, [sid]: true }));
-      setSessionError(sid, "");
+      if (!silent) {
+        setLoadingBySession((prev) => ({ ...prev, [sid]: true }));
+        setSessionError(sid, "");
+      }
       try {
-        const res = await api.getTranscript(sid, 80);
+        const res = await api.getTranscript(sid, 120);
         if (streamingRef.current[sid]) return;
 
         const loaded: TranscriptTurn[] = [...res.disk_turns];
@@ -411,13 +415,17 @@ export function AgentWatch({
         }
         setTurnsBySession((prev) => ({ ...prev, [sid]: loaded }));
       } catch (e) {
-        if (retryAttempt < 2) {
-          window.setTimeout(() => void loadTranscript(sid, retryAttempt + 1), 1200);
+        if (!silent && retryAttempt < 2) {
+          window.setTimeout(() => void loadTranscript(sid, retryAttempt + 1, false), 1200);
           return;
         }
-        setSessionError(sid, e instanceof Error ? e.message : String(e));
+        if (!silent) {
+          setSessionError(sid, e instanceof Error ? e.message : String(e));
+        }
       } finally {
-        setLoadingBySession((prev) => ({ ...prev, [sid]: false }));
+        if (!silent) {
+          setLoadingBySession((prev) => ({ ...prev, [sid]: false }));
+        }
       }
     },
     [setSessionError]
@@ -434,6 +442,36 @@ export function AgentWatch({
       void loadTranscript(splitSessionId);
     }
   }, [splitSessionId, selectedId, refreshTick, loadTranscript]);
+
+  // Auto-refresh visible transcripts & context when switching back to AgentWatch, refocusing the window,
+  // or gently every 8s while visible so sessions driven in Claude Desktop / by other agents stay fresh live
+  useEffect(() => {
+    if (!isActive) return;
+    const refreshVisible = () => {
+      if (document.visibilityState === "hidden") return;
+      if (selectedId && !streamingRef.current[selectedId]) {
+        void loadTranscript(selectedId, 0, true);
+        void loadSessionContext(selectedId);
+      }
+      if (splitSessionId && splitSessionId !== selectedId && !streamingRef.current[splitSessionId]) {
+        void loadTranscript(splitSessionId, 0, true);
+        void loadSessionContext(splitSessionId);
+      }
+    };
+    refreshVisible();
+    const onFocus = () => refreshVisible();
+    const onVis = () => {
+      if (document.visibilityState === "visible") refreshVisible();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVis);
+    const pollId = window.setInterval(refreshVisible, 8000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVis);
+      window.clearInterval(pollId);
+    };
+  }, [isActive, selectedId, splitSessionId, loadTranscript, loadSessionContext]);
 
   const runTurnForSession = useCallback(
     async (sid: string, text: string, attachments: AttachmentItem[] = []) => {

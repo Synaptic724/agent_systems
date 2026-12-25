@@ -841,7 +841,7 @@ async def api_stop_session(session_id: str) -> dict[str, Any]:
 
 @app.get("/api/sessions/{session_id}/transcript")
 async def api_session_transcript(
-    session_id: str, limit: int = Query(default=60, ge=1, le=200)
+    session_id: str, limit: int = Query(default=120, ge=1, le=400)
 ) -> dict[str, Any]:
     binding = await asyncio.to_thread(store.get_ui_session, session_id)
     if binding is None:

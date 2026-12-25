@@ -842,6 +842,7 @@ export default function App() {
             <div style={{ display: view === "agentwatch" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
               <AgentWatch
                 refreshTick={refreshTick}
+                isActive={view === "agentwatch"}
                 chatSettings={chatSettings}
                 providerBilling={providerBilling}
                 onChatSettingsChange={handleChatSettingsChange}
