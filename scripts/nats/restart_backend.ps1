@@ -74,9 +74,11 @@ Write-RestartLog "Found existing backend PID(s): $($pids -join ', ')"
 
 if ($pids.Count -gt 0) {
     foreach ($procId in $pids) {
-        Write-RestartLog "Terminating PID $procId (taskkill /T /F)"
-        & taskkill.exe /PID $procId /T /F 2>$null | Out-Null
+        if ($procId -eq $PID) { continue }
+        Write-RestartLog "Terminating PID $procId (Stop-Process / taskkill /F)"
+        # Avoid /T so browser-triggered restarts spawned by ui_server.py never kill this script itself.
         Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+        & taskkill.exe /PID $procId /F 2>$null | Out-Null
     }
 
     # Wait until port 8765 actually stops listening before launching the replacement
