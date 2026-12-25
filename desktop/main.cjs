@@ -65,6 +65,7 @@ async function ensureBackendRunning() {
     ],
     {
       cwd: REPO_ROOT,
+      env: { ...process.env, PYTHON_GIL: "0" },
       windowsHide: true,
       stdio: "ignore",
     }
@@ -119,6 +120,26 @@ function applyThemeToAllWindows() {
   applyThemeToWindow(hubWindow);
 }
 
+const MIN_ZOOM = 0.25;
+const MAX_ZOOM = 5.0;
+const ZOOM_STEP = 0.1;
+
+function clampZoom(factor) {
+  const n = Number(factor);
+  if (!Number.isFinite(n)) return 1.0;
+  return Math.round(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, n)) * 100) / 100;
+}
+
+function adjustWindowZoom(win, deltaOrReset) {
+  if (!win || win.isDestroyed()) return 1.0;
+  const current = win.webContents.getZoomFactor();
+  const next =
+    deltaOrReset === 0 ? 1.0 : clampZoom(current + deltaOrReset);
+  win.webContents.setZoomFactor(next);
+  win.webContents.send("desktop:zoom-changed", next);
+  return next;
+}
+
 function createWindow(view, bounds) {
   const isHub = view === "messagehub";
   const pal = getWindowPalette();
@@ -140,6 +161,24 @@ function createWindow(view, bounds) {
 
   const targetUrl = isHub ? `${BACKEND_URL}/?view=messagehub` : `${BACKEND_URL}/`;
   win.loadURL(targetUrl);
+
+  // Support holding Ctrl+Plus / Ctrl+= / Ctrl+- / Ctrl+0 with smooth key-repeat zooming up to 300%
+  win.webContents.on("before-input-event", (event, input) => {
+    if (input.type !== "keyDown") return;
+    if (!(input.control || input.meta) || input.alt) return;
+    const k = input.key;
+    const code = input.code || "";
+    if (k === "+" || k === "=" || code === "Equal" || code === "NumpadAdd") {
+      event.preventDefault();
+      adjustWindowZoom(win, ZOOM_STEP);
+    } else if (k === "-" || k === "_" || code === "Minus" || code === "NumpadSubtract") {
+      event.preventDefault();
+      adjustWindowZoom(win, -ZOOM_STEP);
+    } else if (k === "0" || code === "Digit0" || code === "Numpad0") {
+      event.preventDefault();
+      adjustWindowZoom(win, 0);
+    }
+  });
 
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith(BACKEND_URL) && url.includes("view=messagehub")) {
@@ -206,6 +245,26 @@ function buildAppMenu() {
       ],
     },
     {
+      label: "View",
+      submenu: [
+        {
+          label: "Zoom In",
+          accelerator: "CmdOrCtrl+=",
+          click: (_item, win) => adjustWindowZoom(win, ZOOM_STEP),
+        },
+        {
+          label: "Zoom Out",
+          accelerator: "CmdOrCtrl+-",
+          click: (_item, win) => adjustWindowZoom(win, -ZOOM_STEP),
+        },
+        {
+          label: "Reset Zoom",
+          accelerator: "CmdOrCtrl+0",
+          click: (_item, win) => adjustWindowZoom(win, 0),
+        },
+      ],
+    },
+    {
       label: "Theme",
       submenu: [
         { label: "System", click: () => { nativeTheme.themeSource = "system"; } },
@@ -236,6 +295,21 @@ ipcMain.handle("desktop:toggle-devtools", (event) => {
     win.webContents.toggleDevTools();
   }
   return { ok: true };
+});
+
+ipcMain.handle("desktop:set-zoom", (event, factor) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const next = clampZoom(factor);
+  if (win && !win.isDestroyed()) {
+    win.webContents.setZoomFactor(next);
+  }
+  return { ok: true, factor: next };
+});
+
+ipcMain.handle("desktop:get-zoom", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const factor = win && !win.isDestroyed() ? clampZoom(win.webContents.getZoomFactor()) : 1.0;
+  return { ok: true, factor };
 });
 
 ipcMain.handle("desktop:quit", () => {

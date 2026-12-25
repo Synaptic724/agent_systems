@@ -38,6 +38,9 @@ declare global {
       openMessageHub: () => Promise<{ ok: boolean }>;
       setNativeTheme: (mode: ThemeMode) => Promise<{ ok: boolean }>;
       toggleDevTools?: () => Promise<{ ok: boolean }>;
+      setZoomFactor?: (factor: number) => Promise<{ ok: boolean; factor: number }>;
+      getZoomFactor?: () => Promise<{ ok: boolean; factor: number }>;
+      onZoomChanged?: (cb: (factor: number) => void) => () => void;
       quit?: () => Promise<{ ok: boolean }>;
     };
   }
@@ -122,6 +125,100 @@ export default function App() {
   );
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showProviderSettingsModal, setShowProviderSettingsModal] = useState(false);
+  const [zoomFactor, setZoomFactor] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem("agentcommand.zoom") || "1");
+    return Number.isFinite(saved) && saved >= 0.25 && saved <= 5.0 ? saved : 1.0;
+  });
+  const [zoomHudVisible, setZoomHudVisible] = useState(false);
+  const zoomHudTimerRef = useRef<number | null>(null);
+  const zoomFactorRef = useRef<number>(zoomFactor);
+
+  useEffect(() => {
+    zoomFactorRef.current = zoomFactor;
+  }, [zoomFactor]);
+
+  const showZoomHud = useCallback((factor: number) => {
+    setZoomFactor(factor);
+    window.localStorage.setItem("agentcommand.zoom", String(factor));
+    setZoomHudVisible(true);
+    if (zoomHudTimerRef.current !== null) {
+      window.clearTimeout(zoomHudTimerRef.current);
+    }
+    zoomHudTimerRef.current = window.setTimeout(() => {
+      zoomHudTimerRef.current = null;
+      setZoomHudVisible(false);
+    }, 1250);
+  }, []);
+
+  const applyZoomFactor = useCallback(
+    (rawFactor: number, showHud = true) => {
+      const hasNative = Boolean(window.agentCommandDesktop?.setZoomFactor);
+      const minZ = hasNative ? 0.25 : 0.5;
+      const maxZ = hasNative ? 5.0 : 3.0;
+      const clamped = Math.round(Math.max(minZ, Math.min(maxZ, rawFactor)) * 100) / 100;
+      const desktop = window.agentCommandDesktop;
+      if (desktop?.setZoomFactor) {
+        (document.documentElement.style as CSSStyleDeclaration & { zoom?: string }).zoom = "";
+        void desktop.setZoomFactor(clamped);
+      } else {
+        (document.documentElement.style as CSSStyleDeclaration & { zoom?: string }).zoom =
+          clamped === 1 ? "" : String(clamped);
+      }
+      if (showHud) {
+        showZoomHud(clamped);
+      } else {
+        setZoomFactor(clamped);
+      }
+    },
+    [showZoomHud]
+  );
+
+  // Restore saved zoom on load and subscribe to native Electron Ctrl++/Ctrl+-/Ctrl+0 events
+  useEffect(() => {
+    applyZoomFactor(zoomFactorRef.current, false);
+    const unsub = window.agentCommandDesktop?.onZoomChanged?.((factor) => {
+      showZoomHud(factor);
+    });
+    return () => {
+      unsub?.();
+      if (zoomHudTimerRef.current !== null) {
+        window.clearTimeout(zoomHudTimerRef.current);
+      }
+    };
+  }, [applyZoomFactor, showZoomHud]);
+
+  // Keyboard & Ctrl+Wheel zoom (works immediately on reload & in browser, holds smoothly up to 300%)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      // When native Electron before-input-event handles it, onZoomChanged updates the HUD directly
+      if (window.agentCommandDesktop?.onZoomChanged) return;
+      const k = e.key;
+      const code = e.code || "";
+      if (k === "+" || k === "=" || code === "Equal" || code === "NumpadAdd") {
+        e.preventDefault();
+        applyZoomFactor(zoomFactorRef.current + 0.1, true);
+      } else if (k === "-" || k === "_" || code === "Minus" || code === "NumpadSubtract") {
+        e.preventDefault();
+        applyZoomFactor(zoomFactorRef.current - 0.1, true);
+      } else if (k === "0" || code === "Digit0" || code === "Numpad0") {
+        e.preventDefault();
+        applyZoomFactor(1.0, true);
+      }
+    };
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const step = e.deltaY < 0 ? 0.1 : -0.1;
+      applyZoomFactor(zoomFactorRef.current + step, true);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, [applyZoomFactor]);
 
   // Left rail customize & drag-and-drop state
   const [showLeftCustomize, setShowLeftCustomize] = useState(false);
@@ -671,6 +768,27 @@ export default function App() {
       </div>
 
       {renderLeftCustomizePopover()}
+
+      {zoomHudVisible && (
+        <div className="zoom-hud-pill" role="status" aria-live="polite">
+          <span>Zoom {Math.round(zoomFactor * 100)}%</span>
+          {zoomFactor >= (window.agentCommandDesktop?.setZoomFactor ? 5.0 : 3.0) && (
+            <span className="zoom-hud-tag">MAX</span>
+          )}
+          {zoomFactor <= (window.agentCommandDesktop?.setZoomFactor ? 0.25 : 0.5) && (
+            <span className="zoom-hud-tag">MIN</span>
+          )}
+          {zoomFactor !== 1.0 && (
+            <button
+              className="zoom-hud-reset"
+              onClick={() => applyZoomFactor(1.0, true)}
+              title="Reset zoom (Ctrl+0)"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+      )}
 
       {showProviderSettingsModal && (
         <ProviderSettingsModal onClose={() => setShowProviderSettingsModal(false)} />
