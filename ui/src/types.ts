@@ -1,6 +1,26 @@
 export type ThemeMode = "system" | "dark" | "light";
 export type AppView = "agentwatch" | "messagehub";
 export type RuntimeKind = "claude" | "agy";
+export type ChatFontFamily = "sans" | "mono" | "serif";
+export type ChatFontSize = "sm" | "md" | "lg" | "xl";
+
+export interface ChatSettings {
+  collapseEnabled: boolean;
+  collapseOlderMinutes: number;
+  hideEnabled: boolean;
+  hideOlderMinutes: number;
+  fontFamily: ChatFontFamily;
+  fontSize: ChatFontSize;
+}
+
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
+  collapseEnabled: false,
+  collapseOlderMinutes: 30,
+  hideEnabled: false,
+  hideOlderMinutes: 120,
+  fontFamily: "sans",
+  fontSize: "md",
+};
 
 export interface HealthResponse {
   ok: boolean;

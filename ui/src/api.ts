@@ -1,6 +1,7 @@
 import type {
   AttachmentItem,
   BoundSession,
+  ChatSettings,
   ClaudeAuthStatus,
   DiscoveredSession,
   HealthResponse,
@@ -36,6 +37,12 @@ export const api = {
     jsonFetch<{ ok: boolean }>("/api/preferences/theme", {
       method: "PUT",
       body: JSON.stringify({ value: theme }),
+    }),
+
+  setChatSettingsPreference: (settings: ChatSettings) =>
+    jsonFetch<{ ok: boolean }>("/api/preferences/chat_settings", {
+      method: "PUT",
+      body: JSON.stringify({ value: settings }),
     }),
 
   uploadImage: (filename: string, contentType: string, dataBase64: string) =>

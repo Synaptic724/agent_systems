@@ -1,19 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
+  ArrowDown,
+  Check,
   ChevronDown,
   ChevronRight,
   Copy,
   ExternalLink,
+  Eye,
   FolderPlus,
   ImagePlus,
   KeyRound,
   ListEnd,
   Megaphone,
+  Navigation,
   Play,
   Plus,
+  Quote,
   RefreshCw,
   Send,
+  Settings2,
   SlidersHorizontal,
   Square,
   Trash2,
@@ -23,15 +29,53 @@ import { api } from "../api";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type { RelayPayload } from "../App";
+import { DEFAULT_CHAT_SETTINGS } from "../types";
 import type {
   AttachmentItem,
   BoundSession,
+  ChatFontFamily,
+  ChatFontSize,
+  ChatSettings,
   ClaudeAuthStatus,
   DiscoveredSession,
   RuntimeKind,
   TranscriptTurn,
   UiGroup,
 } from "../types";
+
+function loadInitialChatSettings(): ChatSettings {
+  try {
+    const raw = window.localStorage.getItem("agentcommand.chat_settings");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return { ...DEFAULT_CHAT_SETTINGS, ...parsed };
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_CHAT_SETTINGS };
+}
+
+function formatRelativeAge(ts?: string, nowMs = Date.now()): string {
+  if (!ts) return "";
+  const ms = Date.parse(ts);
+  if (Number.isNaN(ms)) return ts.slice(11, 19);
+  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  if (diffSec < 45) return "just now";
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
+}
+
+function turnAgeMinutes(ts?: string, nowMs = Date.now()): number | null {
+  if (!ts) return null;
+  const ms = Date.parse(ts);
+  if (Number.isNaN(ms)) return null;
+  return Math.max(0, (nowMs - ms) / 60000);
+}
 
 interface QueuedTurn {
   text: string;
@@ -94,6 +138,60 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
   const [editModel, setEditModel] = useState("");
   const [editEffort, setEditEffort] = useState("");
   const [editSaving, setEditSaving] = useState(false);
+
+  // Chat display options (persisted in localStorage + Postgres agent_command.preferences)
+  const [chatSettings, setChatSettings] = useState<ChatSettings>(loadInitialChatSettings);
+  const [showChatOptions, setShowChatOptions] = useState(false);
+  const [showAllOverride, setShowAllOverride] = useState(false);
+  const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
+  const [copiedTurnKey, setCopiedTurnKey] = useState<string>("");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [showJumpLatest, setShowJumpLatest] = useState(false);
+  const nearBottomRef = useRef(true);
+  const chatOptionsRef = useRef<HTMLDivElement | null>(null);
+
+  // Hydrate chat_settings from Postgres on mount
+  useEffect(() => {
+    api
+      .getPreferences()
+      .then((res) => {
+        const saved = res.preferences?.chat_settings;
+        if (saved && typeof saved === "object") {
+          setChatSettings((prev) => ({ ...prev, ...(saved as Partial<ChatSettings>) }));
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Refresh age ticker every 30s so relative times & age filters stay accurate
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 30000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  // Close Chat Options popover on outside click
+  useEffect(() => {
+    if (!showChatOptions) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (chatOptionsRef.current && !chatOptionsRef.current.contains(e.target as Node)) {
+        setShowChatOptions(false);
+      }
+    };
+    document.addEventListener("mousedown", onDocClick);
+    return () => document.removeEventListener("mousedown", onDocClick);
+  }, [showChatOptions]);
+
+  const updateChatSettings = useCallback((patch: Partial<ChatSettings>) => {
+    setChatSettings((prev) => {
+      const next = { ...prev, ...patch };
+      window.localStorage.setItem("agentcommand.chat_settings", JSON.stringify(next));
+      api.setChatSettingsPreference(next).catch(() => {});
+      return next;
+    });
+    if (patch.collapseEnabled || patch.hideEnabled || patch.collapseOlderMinutes !== undefined || patch.hideOlderMinutes !== undefined) {
+      setShowAllOverride(false);
+    }
+  }, []);
 
   const [showBindModal, setShowBindModal] = useState(false);
   const [bindTab, setBindTab] = useState<"discover" | "manual">("discover");
@@ -319,10 +417,33 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
   }, [selectedId, refreshTick, loadTranscript]);
 
   useEffect(() => {
-    if (scrollRef.current) {
+    if (scrollRef.current && nearBottomRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [turns, selectedId]);
+
+  useEffect(() => {
+    // Reset per-chat scroll tracking when switching chats
+    nearBottomRef.current = true;
+    setShowJumpLatest(false);
+  }, [selectedId]);
+
+  const handleScrollMessages = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const near = dist < 110;
+    nearBottomRef.current = near;
+    setShowJumpLatest(!near);
+  };
+
+  const jumpToLatest = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    nearBottomRef.current = true;
+    setShowJumpLatest(false);
+  };
 
   const runTurnForSession = useCallback(
     async (sid: string, text: string, attachments: AttachmentItem[] = []) => {
@@ -688,6 +809,116 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
     }
   };
 
+  // Steer: cleanly interrupt an active turn and immediately send the steering prompt
+  const handleSteer = async () => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    const text = prompt.trim();
+    const atts = attachmentsBySession[sid] || [];
+    if (!text && atts.length === 0) return;
+
+    if (selectedSession.desired_state === "stopped") {
+      setSessionError(sid, "Session is stopped. Click Start first.");
+      return;
+    }
+
+    setDraftsBySession((prev) => ({ ...prev, [sid]: "" }));
+    setAttachmentsBySession((prev) => ({ ...prev, [sid]: [] }));
+
+    if (!streamingRef.current[sid]) {
+      void runTurnForSession(sid, text, atts);
+      return;
+    }
+
+    // Stop active turn without triggering queued auto-dispatch
+    stoppedManuallyRef.current[sid] = true;
+    abortsRef.current[sid]?.abort();
+    setTurnsBySession((prev) => {
+      const list = [...(prev[sid] || [])];
+      const last = list[list.length - 1];
+      if (last && last.role === "assistant" && last.streaming) {
+        list[list.length - 1] = {
+          ...last,
+          text: last.text ? `${last.text}\n\n_(steered)_` : "_(interrupted by steer)_",
+          streaming: false,
+        };
+      }
+      return { ...prev, [sid]: list };
+    });
+
+    try {
+      await api.stopSession(sid);
+      await api.startSession(sid);
+      streamingRef.current[sid] = false;
+      setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+      void runTurnForSession(sid, text, atts);
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const copyTurnText = (key: string, text: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedTurnKey(key);
+    window.setTimeout(() => setCopiedTurnKey((cur) => (cur === key ? "" : cur)), 1300);
+  };
+
+  const quoteTurnToComposer = (text: string) => {
+    if (!selectedId) return;
+    const excerpt = text
+      .trim()
+      .split("\n")
+      .slice(0, 4)
+      .map((l) => `> ${l}`)
+      .join("\n");
+    const next = prompt.trim() ? `${prompt.trim()}\n\n${excerpt}\n\n` : `${excerpt}\n\n`;
+    setPromptForSelected(next);
+  };
+
+  const { visibleTurns, hiddenCount, autoCollapsedCount } = useMemo(() => {
+    let hidden = 0;
+    let collapsedCnt = 0;
+    const items: Array<{ turn: TranscriptTurn; index: number; key: string; isCollapsed: boolean }> = [];
+
+    turns.forEach((t, idx) => {
+      const key = `${selectedId}:${idx}:${t.timestamp || ""}`;
+      const ageMin = turnAgeMinutes(t.timestamp, nowMs);
+      const isLive = Boolean(t.streaming);
+
+      if (
+        !showAllOverride &&
+        !isLive &&
+        chatSettings.hideEnabled &&
+        chatSettings.hideOlderMinutes > 0 &&
+        ageMin !== null &&
+        ageMin > chatSettings.hideOlderMinutes
+      ) {
+        hidden++;
+        return;
+      }
+
+      const defaultCollapsed =
+        !showAllOverride &&
+        !isLive &&
+        chatSettings.collapseEnabled &&
+        chatSettings.collapseOlderMinutes > 0 &&
+        ageMin !== null &&
+        ageMin > chatSettings.collapseOlderMinutes;
+
+      const isCollapsed =
+        key in collapsedTurns ? Boolean(collapsedTurns[key]) : defaultCollapsed;
+      if (defaultCollapsed && isCollapsed) collapsedCnt++;
+      items.push({ turn: t, index: idx, key, isCollapsed });
+    });
+
+    return { visibleTurns: items, hiddenCount: hidden, autoCollapsedCount: collapsedCnt };
+  }, [turns, selectedId, nowMs, showAllOverride, chatSettings, collapsedTurns]);
+
+  const handleShowAllMessages = () => {
+    setShowAllOverride(true);
+    setCollapsedTurns({});
+  };
+
   const discoveredCounts = useMemo(() => {
     let claude = 0;
     let agy = 0;
@@ -989,66 +1220,187 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
               </div>
             </div>
 
-            <div className="messages-scroll" ref={scrollRef}>
-              {activeError && <div className="inline-error">{activeError}</div>}
-              {isLoadingSelected && turns.length === 0 && (
-                <div style={{ textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
-                  Loading session transcript...
-                </div>
-              )}
-              {!isLoadingSelected && turns.length === 0 && (
-                <div className="empty-state">
-                  <h3>
-                    Ready to talk to {selectedSession.label || selectedSession.session_id.slice(0, 8)}
-                  </h3>
-                  <p>
-                    Ask <em>"yo tell me what's going on in your chat"</em> or send any follow-up
-                    prompt directly into this {selectedSession.runtime} session.
-                  </p>
-                </div>
-              )}
-              {turns.map((t, idx) => (
-                <div key={idx} className={`turn-card ${t.role} ${t.error ? "error" : ""}`}>
-                  <div className="turn-header">
-                    <span className="turn-role">
-                      {t.role === "user"
-                        ? "You"
-                        : selectedSession.runtime === "claude"
-                        ? "Claude"
-                        : "Antigravity"}
-                      {t.streaming && <span className="badge badge-state-busy">streaming</span>}
-                    </span>
-                    {t.timestamp && (
-                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
-                        {t.timestamp.slice(11, 19)}
-                      </span>
-                    )}
+            <div
+              className={`messages-container chat-font-${chatSettings.fontFamily} chat-size-${chatSettings.fontSize}`}
+            >
+              <div className="messages-scroll" ref={scrollRef} onScroll={handleScrollMessages}>
+                {activeError && <div className="inline-error">{activeError}</div>}
+                {isLoadingSelected && turns.length === 0 && (
+                  <div style={{ textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
+                    Loading session transcript...
                   </div>
-                  {t.tools.length > 0 && (
-                    <div className="tool-pills">
-                      {t.tools.map((tool) => (
-                        <span key={tool} className="tool-pill">
-                          {tool}
+                )}
+
+                {(hiddenCount > 0 || autoCollapsedCount > 0 || showAllOverride) && turns.length > 0 && (
+                  <div className="age-filter-banner">
+                    <span>
+                      {showAllOverride
+                        ? `Showing all ${turns.length} messages (age filters temporarily bypassed)`
+                        : [
+                            hiddenCount > 0
+                              ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${chatSettings.hideOlderMinutes}m old)`
+                              : "",
+                            autoCollapsedCount > 0
+                              ? `${autoCollapsedCount} collapsed (>${chatSettings.collapseOlderMinutes}m old)`
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                    </span>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      {showAllOverride ? (
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => {
+                            setShowAllOverride(false);
+                            setCollapsedTurns({});
+                          }}
+                        >
+                          Re-apply Filters
+                        </button>
+                      ) : (
+                        <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
+                          <Eye size={12} />
+                          Show All ({turns.length})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!isLoadingSelected && visibleTurns.length === 0 && hiddenCount === 0 && (
+                  <div className="empty-state">
+                    <h3>
+                      Ready to talk to {selectedSession.label || selectedSession.session_id.slice(0, 8)}
+                    </h3>
+                    <p>
+                      Ask <em>"yo tell me what's going on in your chat"</em> or send any follow-up
+                      prompt directly into this {selectedSession.runtime} session.
+                    </p>
+                  </div>
+                )}
+
+                {visibleTurns.map(({ turn: t, key, isCollapsed }) => {
+                  const previewLine = (t.text || (t.tools.length > 0 ? t.tools.join(", ") : "(screenshot)"))
+                    .replace(/\s+/g, " ")
+                    .trim();
+                  const relTime = formatRelativeAge(t.timestamp, nowMs);
+                  return (
+                    <div
+                      key={key}
+                      className={`turn-card ${t.role} rt-${selectedSession.runtime} ${t.error ? "error" : ""} ${
+                        isCollapsed ? "collapsed" : ""
+                      }`}
+                      onClick={
+                        isCollapsed
+                          ? () => setCollapsedTurns((prev) => ({ ...prev, [key]: false }))
+                          : undefined
+                      }
+                    >
+                      <div className="turn-header">
+                        <span className="turn-role">
+                          <button
+                            className="turn-action-btn"
+                            style={{ padding: "1px 3px" }}
+                            title={isCollapsed ? "Expand message" : "Collapse message"}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCollapsedTurns((prev) => ({ ...prev, [key]: !isCollapsed }));
+                            }}
+                          >
+                            {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                          </button>
+                          {t.role === "user"
+                            ? "You"
+                            : selectedSession.runtime === "claude"
+                            ? "Claude"
+                            : "Antigravity"}
+                          {t.streaming && <span className="badge badge-state-busy">streaming</span>}
+                          {isCollapsed && t.tools.length > 0 && (
+                            <span className="tool-pill">{t.tools.length} tools</span>
+                          )}
                         </span>
-                      ))}
+
+                        <div className="turn-meta-right">
+                          <div className="turn-actions">
+                            {t.text && (
+                              <>
+                                <button
+                                  className="turn-action-btn"
+                                  title="Copy message"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    copyTurnText(key, t.text);
+                                  }}
+                                >
+                                  {copiedTurnKey === key ? <Check size={11} /> : <Copy size={11} />}
+                                  <span>{copiedTurnKey === key ? "Copied" : "Copy"}</span>
+                                </button>
+                                <button
+                                  className="turn-action-btn"
+                                  title="Quote into composer"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    quoteTurnToComposer(t.text);
+                                  }}
+                                >
+                                  <Quote size={11} />
+                                  <span>Quote</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                          {t.timestamp && (
+                            <span
+                              style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
+                              title={t.timestamp}
+                            >
+                              {relTime}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {isCollapsed ? (
+                        <div className="turn-collapsed-preview">{previewLine}</div>
+                      ) : (
+                        <>
+                          {t.tools.length > 0 && (
+                            <div className="tool-pills">
+                              {t.tools.map((tool) => (
+                                <span key={tool} className="tool-pill">
+                                  {tool}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {t.attachments && t.attachments.length > 0 && (
+                            <div className="turn-attachments">
+                              {t.attachments.map((att, aIdx) => (
+                                <a key={aIdx} href={att.url} target="_blank" rel="noreferrer">
+                                  <img
+                                    className="turn-attachment-img"
+                                    src={att.url}
+                                    alt={att.name || "screenshot"}
+                                  />
+                                </a>
+                              ))}
+                            </div>
+                          )}
+                          {t.text && <MarkdownBody text={t.text} />}
+                        </>
+                      )}
                     </div>
-                  )}
-                  {t.attachments && t.attachments.length > 0 && (
-                    <div className="turn-attachments">
-                      {t.attachments.map((att, aIdx) => (
-                        <a key={aIdx} href={att.url} target="_blank" rel="noreferrer">
-                          <img
-                            className="turn-attachment-img"
-                            src={att.url}
-                            alt={att.name || "screenshot"}
-                          />
-                        </a>
-                      ))}
-                    </div>
-                  )}
-                  {t.text && <MarkdownBody text={t.text} />}
-                </div>
-              ))}
+                  );
+                })}
+              </div>
+
+              {showJumpLatest && (
+                <button className="btn btn-sm btn-primary jump-latest-btn" onClick={jumpToLatest}>
+                  <ArrowDown size={13} />
+                  Latest
+                </button>
+              )}
             </div>
 
             <div className="composer-wrap">
@@ -1159,7 +1511,10 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                   onChange={(e) => setPromptForSelected(e.target.value)}
                   onPaste={handlePaste}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.shiftKey) {
+                    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && isStreaming) {
+                      e.preventDefault();
+                      void handleSteer();
+                    } else if (e.key === "Enter" && !e.shiftKey) {
                       e.preventDefault();
                       handleSubmitOrQueue();
                     }
@@ -1191,15 +1546,163 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                     </button>
                     <span className="composer-hint">
                       {selectedSession.runtime} · {selectedSession.session_id.slice(0, 12)}
-                      {isStreaming ? " · streaming (Enter queues next)" : ""}
+                      {isStreaming ? " · Enter queues · Ctrl+Enter steers" : ""}
                     </span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                    {isStreaming && (
-                      <button className="btn btn-sm btn-stop" onClick={handleStop}>
-                        <Square size={12} />
-                        Stop Turn
+                    {/* Chat Options Popover Button */}
+                    <div className="chat-options-anchor" ref={chatOptionsRef}>
+                      <button
+                        className={`btn btn-sm ${
+                          showChatOptions ||
+                          chatSettings.collapseEnabled ||
+                          chatSettings.hideEnabled
+                            ? ""
+                            : "btn-ghost"
+                        }`}
+                        onClick={() => setShowChatOptions((v) => !v)}
+                        title="Chat display options (collapse/hide older messages, font style & size)"
+                      >
+                        <Settings2 size={13} />
                       </button>
+
+                      {showChatOptions && (
+                        <div className="chat-options-popover">
+                          <div className="chat-options-header">
+                            <span>Chat Options</span>
+                            <button
+                              className="btn btn-sm btn-ghost"
+                              style={{ padding: "2px 6px", fontSize: 11 }}
+                              onClick={handleShowAllMessages}
+                              title="Show and expand all messages in this chat"
+                            >
+                              <Eye size={11} />
+                              Show All
+                            </button>
+                          </div>
+
+                          <div className="chat-opt-row">
+                            <span className="chat-opt-label">Message Age Filters</span>
+                            <div className="chat-opt-row-inline">
+                              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={chatSettings.collapseEnabled}
+                                  onChange={(e) =>
+                                    updateChatSettings({ collapseEnabled: e.target.checked })
+                                  }
+                                />
+                                <span>Collapse older than</span>
+                              </label>
+                              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={10080}
+                                  className="input chat-opt-num"
+                                  value={chatSettings.collapseOlderMinutes}
+                                  onChange={(e) =>
+                                    updateChatSettings({
+                                      collapseOlderMinutes: Math.max(1, Number(e.target.value) || 1),
+                                    })
+                                  }
+                                />
+                                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
+                              </div>
+                            </div>
+
+                            <div className="chat-opt-row-inline">
+                              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                <input
+                                  type="checkbox"
+                                  checked={chatSettings.hideEnabled}
+                                  onChange={(e) =>
+                                    updateChatSettings({ hideEnabled: e.target.checked })
+                                  }
+                                />
+                                <span>Hide older than</span>
+                              </label>
+                              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={10080}
+                                  className="input chat-opt-num"
+                                  value={chatSettings.hideOlderMinutes}
+                                  onChange={(e) =>
+                                    updateChatSettings({
+                                      hideOlderMinutes: Math.max(1, Number(e.target.value) || 1),
+                                    })
+                                  }
+                                />
+                                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="chat-opt-row">
+                            <span className="chat-opt-label">Font Style</span>
+                            <div className="chat-opt-segmented">
+                              {(["sans", "mono", "serif"] as ChatFontFamily[]).map((ff) => (
+                                <button
+                                  key={ff}
+                                  className={`chat-opt-seg-btn ${
+                                    chatSettings.fontFamily === ff ? "active" : ""
+                                  }`}
+                                  onClick={() => updateChatSettings({ fontFamily: ff })}
+                                >
+                                  {ff === "sans" ? "Sans" : ff === "mono" ? "Mono" : "Serif"}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="chat-opt-row">
+                            <span className="chat-opt-label">Font Size</span>
+                            <div className="chat-opt-segmented">
+                              {(
+                                [
+                                  ["sm", "S"],
+                                  ["md", "M"],
+                                  ["lg", "L"],
+                                  ["xl", "XL"],
+                                ] as Array<[ChatFontSize, string]>
+                              ).map(([sz, label]) => (
+                                <button
+                                  key={sz}
+                                  className={`chat-opt-seg-btn ${
+                                    chatSettings.fontSize === sz ? "active" : ""
+                                  }`}
+                                  onClick={() => updateChatSettings({ fontSize: sz })}
+                                >
+                                  {label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    {isStreaming && (
+                      <>
+                        <button className="btn btn-sm btn-stop" onClick={handleStop}>
+                          <Square size={12} />
+                          Stop
+                        </button>
+                        <button
+                          className="btn btn-sm btn-steer"
+                          onClick={() => void handleSteer()}
+                          disabled={
+                            (!prompt.trim() && pendingAttachments.length === 0) ||
+                            selectedSession.desired_state === "stopped"
+                          }
+                          title="Interrupt current turn and redirect immediately (Ctrl+Enter)"
+                        >
+                          <Navigation size={12} />
+                          Steer
+                        </button>
+                      </>
                     )}
                     <button
                       className="btn btn-sm btn-primary"
