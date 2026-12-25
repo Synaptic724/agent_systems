@@ -1,0 +1,172 @@
+export type ThemeMode = "system" | "dark" | "light";
+export type AppView = "agentwatch" | "messagehub";
+export type RuntimeKind = "claude" | "agy";
+
+export interface HealthResponse {
+  ok: boolean;
+  nats: { connected: boolean; url: string; error?: string };
+  postgres: {
+    connected: boolean;
+    host?: string;
+    port?: number;
+    database?: string;
+    agents_total?: number;
+    agents_active_15m?: number;
+    rooms_total?: number;
+    messages_total?: number;
+    error?: string;
+  };
+  binaries: { agy: string | null; claude: string | null };
+  active_turns: string[];
+}
+
+export interface UiGroup {
+  group_id: string;
+  name: string;
+  color: string;
+  sort_order: number;
+  created_at: string;
+}
+
+export interface BoundSession {
+  session_id: string;
+  runtime: RuntimeKind;
+  group_id: string | null;
+  label: string;
+  cwd: string;
+  agent_id: string;
+  model: string;
+  effort: string;
+  desired_state: "running" | "stopped";
+  busy: boolean;
+  discovered_title: string;
+  preview: string;
+  modified_at: string;
+  git_branch: string;
+  has_disk_transcript: boolean;
+}
+
+export interface DiscoveredSession {
+  runtime: RuntimeKind;
+  session_id: string;
+  title: string;
+  cwd: string;
+  git_branch: string;
+  status: string;
+  modified_at: string;
+  size_bytes: number;
+  transcript_path: string;
+  preview: string;
+}
+
+export interface AttachmentItem {
+  name: string;
+  path: string;
+  url: string;
+}
+
+export interface TranscriptTurn {
+  role: "user" | "assistant";
+  text: string;
+  tools: string[];
+  attachments?: AttachmentItem[];
+  model?: string;
+  timestamp?: string;
+  streaming?: boolean;
+  error?: boolean;
+}
+
+export interface ClaudeAuthStatus {
+  ok: boolean;
+  loggedIn: boolean;
+  authMethod?: string;
+  claude_exe?: string | null;
+  error?: string;
+}
+
+export interface MacroRecord {
+  macro_id: string;
+  name: string;
+  category: string;
+  prompt: string;
+  send_immediately: boolean;
+  created_by: string;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AgentRecord {
+  agent_id: string;
+  display_name: string;
+  runtime: string;
+  role: string;
+  status: string;
+  current_task: string;
+  last_seen_at: string;
+  idle_seconds: number;
+  active: boolean;
+  rooms: string[];
+}
+
+export interface RoomRecord {
+  room_id: string;
+  description: string;
+  is_private: boolean;
+  created_by: string;
+  members: string[];
+  message_count: number;
+}
+
+export interface HubOverview {
+  ok: boolean;
+  board: {
+    active_window_minutes: number;
+    active_count: number;
+    inactive_count: number;
+    active: AgentRecord[];
+    inactive: AgentRecord[];
+  };
+  rooms: RoomRecord[];
+  nats: {
+    connected: boolean;
+    url?: string;
+    stream?: string;
+    messages?: number;
+    presence_kv_active?: string[];
+    inbox_pending?: Record<string, number>;
+    error?: string;
+  };
+  postgres: HealthResponse["postgres"];
+}
+
+export interface HubMessage {
+  message_id: string;
+  scope: "dm" | "room" | "event";
+  sender: string;
+  recipient: string;
+  room_id: string;
+  kind: string;
+  topic: string;
+  thread_id: string;
+  reply_to: string;
+  mentions: string[];
+  subject: string;
+  stream_seq: number | null;
+  body: string;
+  status: string;
+  created_at: string;
+  acked_at: string | null;
+}
+
+export interface StreamTurnEvent {
+  type: "turn_created" | "started" | "session" | "delta" | "tool" | "result" | "error" | "busy" | "done";
+  text?: string;
+  name?: string;
+  status?: string;
+  session_id?: string;
+  turn_id?: string;
+  error?: string;
+  exit_code?: number;
+  stopped?: boolean;
+}

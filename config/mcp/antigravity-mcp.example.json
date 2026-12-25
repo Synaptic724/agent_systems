@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "nats-agent-bus": {
+      "command": "C:/Users/Mark/.local/bin/uv.exe",
+      "args": [
+        "run",
+        "C:/Users/Mark/Desktop/MyRepos/agent_systems/scripts/nats/nats_mcp_server.py"
+      ],
+      "env": {
+        "NATS_URL": "nats://127.0.0.1:4222",
+        "AGENT_ID": "antigravity"
+      }
+    }
+  }
+}

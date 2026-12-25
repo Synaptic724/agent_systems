@@ -1,0 +1,279 @@
+import type {
+  AttachmentItem,
+  BoundSession,
+  ClaudeAuthStatus,
+  DiscoveredSession,
+  HealthResponse,
+  HubMessage,
+  HubOverview,
+  MacroRecord,
+  RuntimeKind,
+  StreamTurnEvent,
+  ThemeMode,
+  TranscriptTurn,
+  UiGroup,
+} from "./types";
+
+async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+    ...init,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => jsonFetch<HealthResponse>("/api/health"),
+
+  getPreferences: () =>
+    jsonFetch<{ ok: boolean; preferences: Record<string, unknown> }>("/api/preferences"),
+
+  setThemePreference: (theme: ThemeMode) =>
+    jsonFetch<{ ok: boolean }>("/api/preferences/theme", {
+      method: "PUT",
+      body: JSON.stringify({ value: theme }),
+    }),
+
+  uploadImage: (filename: string, contentType: string, dataBase64: string) =>
+    jsonFetch<{ ok: boolean; id: string; name: string; path: string; url: string; bytes: number }>(
+      "/api/uploads",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          filename,
+          content_type: contentType,
+          data_base64: dataBase64,
+        }),
+      }
+    ),
+
+  claudeAuthStatus: () => jsonFetch<ClaudeAuthStatus>("/api/auth/claude/status"),
+
+  claudeAuthLogin: () =>
+    jsonFetch<{ ok: boolean; launched?: boolean; message?: string }>("/api/auth/claude/login", {
+      method: "POST",
+    }),
+
+  listMacros: (category = "") =>
+    jsonFetch<{ ok: boolean; count: number; macros: MacroRecord[] }>(
+      `/api/macros${category ? `?category=${encodeURIComponent(category)}` : ""}`
+    ),
+
+  saveMacro: (payload: {
+    macro_id?: string;
+    name: string;
+    category?: string;
+    prompt: string;
+    send_immediately?: boolean;
+    created_by?: string;
+    sort_order?: number;
+  }) =>
+    jsonFetch<{ ok: boolean; macro: MacroRecord }>("/api/macros", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteMacro: (macroId: string) =>
+    jsonFetch<{ ok: boolean; deleted: boolean }>(`/api/macros/${encodeURIComponent(macroId)}`, {
+      method: "DELETE",
+    }),
+
+  listGroups: () => jsonFetch<{ ok: boolean; groups: UiGroup[] }>("/api/groups"),
+
+  createGroup: (name: string, color: string) =>
+    jsonFetch<{ ok: boolean; group: UiGroup }>("/api/groups", {
+      method: "POST",
+      body: JSON.stringify({ name, color }),
+    }),
+
+  deleteGroup: (groupId: string) =>
+    jsonFetch<{ ok: boolean; deleted: boolean }>(`/api/groups/${encodeURIComponent(groupId)}`, {
+      method: "DELETE",
+    }),
+
+  discoverSessions: (limit = 50) =>
+    jsonFetch<{
+      ok: boolean;
+      binaries: { agy: string | null; claude: string | null };
+      sessions: DiscoveredSession[];
+    }>(`/api/sessions/discover?limit=${limit}`),
+
+  listSessions: () => jsonFetch<{ ok: boolean; sessions: BoundSession[] }>("/api/sessions"),
+
+  bindSession: (payload: {
+    session_id?: string;
+    runtime: RuntimeKind;
+    group_id: string | null;
+    label?: string;
+    cwd?: string;
+    agent_id?: string;
+    model?: string;
+    effort?: string;
+    spawn_new?: boolean;
+  }) =>
+    jsonFetch<{ ok: boolean; session: BoundSession; is_new: boolean }>("/api/sessions/bind", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  patchSession: (
+    sessionId: string,
+    payload: {
+      group_id?: string | null;
+      label?: string;
+      cwd?: string;
+      agent_id?: string;
+      model?: string;
+      effort?: string;
+    }
+  ) =>
+    jsonFetch<{ ok: boolean; session: BoundSession }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  openNativeSession: (sessionId: string, mode: "terminal" | "desktop" = "terminal") =>
+    jsonFetch<{ ok: boolean; mode: string; runtime: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/open-native`,
+      {
+        method: "POST",
+        body: JSON.stringify({ mode }),
+      }
+    ),
+
+  unbindSession: (sessionId: string) =>
+    jsonFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
+      method: "DELETE",
+    }),
+
+  startSession: (sessionId: string) =>
+    jsonFetch<{ ok: boolean; session: BoundSession }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/start`,
+      { method: "POST" }
+    ),
+
+  stopSession: (sessionId: string) =>
+    jsonFetch<{ ok: boolean; session: BoundSession }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/stop`,
+      { method: "POST" }
+    ),
+
+  getTranscript: (sessionId: string, limit = 80) =>
+    jsonFetch<{
+      ok: boolean;
+      session_id: string;
+      runtime: RuntimeKind;
+      busy: boolean;
+      active_turn?: {
+        session_id: string;
+        runtime: RuntimeKind;
+        prompt: string;
+        text: string;
+        tools: string[];
+        request_id: string;
+      } | null;
+      desired_state: "running" | "stopped";
+      disk_turns: TranscriptTurn[];
+      app_turns: Array<{
+        turn_id: string;
+        prompt: string;
+        response_text: string;
+        tools_used: string[];
+        attachments?: AttachmentItem[];
+        status: string;
+        created_at: string;
+      }>;
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${limit}`),
+
+  async streamTurn(
+    sessionId: string,
+    prompt: string,
+    onEvent: (ev: StreamTurnEvent) => void,
+    signal?: AbortSignal,
+    attachments: AttachmentItem[] = []
+  ): Promise<void> {
+    const res = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/turn`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt, attachments }),
+      signal,
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.detail || `HTTP ${res.status}`);
+    }
+    if (!res.body) return;
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split("\n\n");
+      buffer = parts.pop() || "";
+      for (const part of parts) {
+        for (const line of part.split("\n")) {
+          if (!line.startsWith("data:")) continue;
+          const raw = line.slice(5).trim();
+          if (!raw) continue;
+          try {
+            onEvent(JSON.parse(raw) as StreamTurnEvent);
+          } catch {
+            // ignore malformed event chunk
+          }
+        }
+      }
+    }
+  },
+
+  hubOverview: (windowMinutes = 15) =>
+    jsonFetch<HubOverview>(`/api/hub/overview?window=${windowMinutes}`),
+
+  hubMessages: (params: {
+    scope: "room" | "dm" | "all";
+    room_id?: string;
+    agent?: string;
+    query?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    qs.set("scope", params.scope);
+    if (params.room_id) qs.set("room_id", params.room_id);
+    if (params.agent) qs.set("agent", params.agent);
+    if (params.query) qs.set("query", params.query);
+    if (params.limit) qs.set("limit", String(params.limit));
+    return jsonFetch<{ ok: boolean; count: number; messages: HubMessage[] }>(
+      `/api/hub/messages?${qs.toString()}`
+    );
+  },
+
+  hubCreateRoom: (roomId: string, description: string) =>
+    jsonFetch<{ ok: boolean }>("/api/hub/rooms", {
+      method: "POST",
+      body: JSON.stringify({ room_id: roomId, description }),
+    }),
+
+  hubSend: (payload: {
+    scope: "room" | "dm";
+    sender: string;
+    to?: string;
+    room_id?: string;
+    kind?: string;
+    thread_id?: string;
+    body: string;
+  }) =>
+    jsonFetch<{ ok: boolean; id?: string; seq?: number }>("/api/hub/send", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+};

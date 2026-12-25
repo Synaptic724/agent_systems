@@ -1,0 +1,80 @@
+name: agent-bus
+
+services:
+  nats:
+    image: nats:2.15.1-alpine3.22
+    pull_policy: never
+    container_name: agent-bus-nats
+    restart: unless-stopped
+    command: ["-c", "/etc/nats/nats.conf"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    ports:
+      # Loopback only — never exposed to LAN/public interfaces
+      - "127.0.0.1:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - jetstream_data:/data
+      - ./nats.conf:/etc/nats/nats.conf:ro
+    secrets:
+      - source: nats_auth
+        target: /run/secrets/nats_auth.conf
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null \"http://127.0.0.1:8222/healthz?js-enabled-only=true\""]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  postgres:
+    image: postgres:17-alpine
+    pull_policy: never
+    container_name: agent-bus-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: agent_bus
+      POSTGRES_DB: agent_bus
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    ports:
+      # Loopback only (5432 is already in use on host)
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    secrets:
+      - source: postgres_password
+        target: /run/secrets/postgres_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent_bus -d agent_bus"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  jetstream_data: {}
+  postgres_data: {}
+
+secrets:
+  nats_auth:
+    file: ${AGENT_BUS_SECRETS_DIR}/nats_auth.conf
+  postgres_password:
+    file: ${AGENT_BUS_SECRETS_DIR}/postgres_password.txt

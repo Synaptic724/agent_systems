@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Async turn runner & process controller for Antigravity (agy) and Claude Code sessions.
+
+Tracks running turn subprocesses per session_id so the UI can cleanly Start,
+Stream (NDJSON -> normalized events), and Stop any targeted session without
+concurrent write collisions.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass, field
+import json
+import os
+from pathlib import Path
+import subprocess
+from typing import Any, AsyncIterator, Optional
+import uuid
+
+import discover_sessions
+
+
+@dataclass
+class ActiveRun:
+    """Tracks one active subprocess executing a turn for a session."""
+
+    session_id: str
+    runtime: str
+    process: asyncio.subprocess.Process
+    prompt: str = ""
+    text_parts: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    stopped: bool = False
+    request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+
+
+def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
+    """Normalize one ``stream-json`` line from ``claude`` or ``agy`` into UI events."""
+    line = raw_line.strip()
+    if not line:
+        return []
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError:
+        return [{"type": "delta", "text": line + "\n"}]
+
+    if not isinstance(obj, dict):
+        return []
+
+    events: list[dict[str, Any]] = []
+    otype = str(obj.get("type") or "")
+
+    # Capture session/conversation id announcements
+    sid = obj.get("session_id") or obj.get("conversation_id") or obj.get("sessionId")
+    if isinstance(sid, str) and sid:
+        events.append({"type": "session", "session_id": sid})
+
+    if runtime == "claude":
+        if otype == "stream_event":
+            ev = obj.get("event") or {}
+            if isinstance(ev, dict):
+                ev_type = ev.get("type")
+                if ev_type == "content_block_delta":
+                    delta = ev.get("delta") or {}
+                    if delta.get("type") == "text_delta" and isinstance(delta.get("text"), str):
+                        events.append({"type": "delta", "text": delta["text"]})
+                elif ev_type == "content_block_start":
+                    cb = ev.get("content_block") or {}
+                    if cb.get("type") == "tool_use" and cb.get("name"):
+                        events.append({"type": "tool", "name": str(cb["name"]), "status": "start"})
+        elif otype == "assistant":
+            msg = obj.get("message") or {}
+            content = msg.get("content") if isinstance(msg, dict) else None
+            if isinstance(content, list):
+                for block in content:
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "tool_use" and block.get("name"):
+                        events.append({"type": "tool", "name": str(block["name"]), "status": "call"})
+        elif otype == "result":
+            res_text = obj.get("result")
+            text_str = res_text if isinstance(res_text, str) else ""
+            if bool(obj.get("is_error")):
+                if "not logged in" in text_str.lower() or "/login" in text_str.lower():
+                    text_str = (
+                        f"{text_str}\n\n"
+                        "Claude Code CLI needs a one-time OAuth sign-in separate from Claude Desktop. "
+                        "Click 'Login to Claude CLI' above (or run `claude.exe auth login` in PowerShell)."
+                    )
+                events.append({"type": "error", "error": text_str or "Claude returned an error."})
+            else:
+                events.append(
+                    {
+                        "type": "result",
+                        "text": text_str,
+                        "is_error": False,
+                        "session_id": sid or "",
+                    }
+                )
+        return events
+
+    # Antigravity (agy --output-format stream-json) normalization
+    # Emits: {"event":"init"|"step_update"|"result", "<event>": {...}}
+    ag_event = str(obj.get("event") or "")
+    if ag_event == "init" and isinstance(obj.get("init"), dict):
+        cid = obj["init"].get("conversation_id")
+        if isinstance(cid, str) and cid:
+            events.append({"type": "session", "session_id": cid})
+        return events
+    if ag_event == "step_update" and isinstance(obj.get("step_update"), dict):
+        su = obj["step_update"]
+        cid = su.get("conversation_id")
+        if isinstance(cid, str) and cid:
+            events.append({"type": "session", "session_id": cid})
+        stype = str(su.get("step_type") or "")
+        td = su.get("text_delta")
+        if stype == "agent_response" and isinstance(td, str) and td:
+            events.append({"type": "delta", "text": td})
+        elif stype and stype not in ("user_input", "agent_response", "thinking"):
+            tname = su.get("tool_name") or su.get("name") or stype
+            events.append({"type": "tool", "name": str(tname), "status": str(su.get("state") or "call").lower()})
+        return events
+    if ag_event == "result" and isinstance(obj.get("result"), dict):
+        res = obj["result"]
+        cid = res.get("conversation_id") or ""
+        resp_text = res.get("response") or ""
+        status = str(res.get("status") or "")
+        if status and status.upper() not in ("SUCCESS", "OK"):
+            err_txt = str(res.get("error") or resp_text or f"agy status: {status}")
+            events.append({"type": "error", "error": err_txt})
+        else:
+            events.append(
+                {
+                    "type": "result",
+                    "text": resp_text if isinstance(resp_text, str) else "",
+                    "session_id": str(cid),
+                }
+            )
+        return events
+    if ag_event == "error":
+        err = obj.get("error")
+        err_msg = err.get("message") if isinstance(err, dict) else str(err or obj)
+        events.append({"type": "error", "error": str(err_msg)})
+        return events
+
+    # Generic fallback for any alternate JSON shapes
+    if otype in ("delta", "text_delta", "content_delta", "message_delta"):
+        txt = obj.get("text") or obj.get("delta") or obj.get("content") or ""
+        if isinstance(txt, str) and txt:
+            events.append({"type": "delta", "text": txt})
+    elif otype in ("result", "done", "final", "turn_complete"):
+        txt = obj.get("result") or obj.get("text") or obj.get("content") or ""
+        events.append({"type": "result", "text": txt if isinstance(txt, str) else "", "session_id": sid or ""})
+    return events
+
+
+class SessionBridge:
+    """Owns active session subprocesses and provides safe start/turn/stop operations."""
+
+    def __init__(self) -> None:
+        self._active: dict[str, ActiveRun] = {}
+        self._lock = asyncio.Lock()
+
+    def active_session_ids(self) -> list[str]:
+        """Return session IDs currently executing an in-flight turn."""
+        return [sid for sid, run in self._active.items() if run.process.returncode is None]
+
+    def is_busy(self, session_id: str) -> bool:
+        """Return whether ``session_id`` currently has a live subprocess."""
+        run = self._active.get(session_id)
+        return run is not None and run.process.returncode is None
+
+    def get_active_snapshot(self, session_id: str) -> Optional[dict[str, Any]]:
+        """Return live in-progress prompt/text/tools if ``session_id`` is mid-turn."""
+        run = self._active.get(session_id)
+        if run is None or run.process.returncode is not None:
+            return None
+        return {
+            "session_id": run.session_id,
+            "runtime": run.runtime,
+            "prompt": run.prompt,
+            "text": "".join(run.text_parts),
+            "tools": list(run.tools),
+            "request_id": run.request_id,
+        }
+
+    async def stop_session(self, session_id: str) -> dict[str, Any]:
+        """Terminate any active turn subprocess for ``session_id`` cleanly."""
+        async with self._lock:
+            run = self._active.get(session_id)
+            if run is None or run.process.returncode is not None:
+                return {"stopped": False, "was_running": False, "session_id": session_id}
+            run.stopped = True
+            pid = run.process.pid
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+            )
+        else:
+            try:
+                run.process.terminate()
+            except ProcessLookupError:
+                pass
+        try:
+            await asyncio.wait_for(run.process.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            try:
+                run.process.kill()
+            except ProcessLookupError:
+                pass
+        return {"stopped": True, "was_running": True, "session_id": session_id, "pid": pid}
+
+    def _build_command(
+        self,
+        runtime: str,
+        session_id: str,
+        prompt: str,
+        *,
+        is_new: bool = False,
+        label: str = "",
+        model: str = "",
+        effort: str = "",
+    ) -> list[str]:
+        if runtime == "claude":
+            exe = discover_sessions.find_claude_exe()
+            if not exe:
+                raise RuntimeError("Claude Code executable (claude.exe) not found on this machine.")
+            cmd = [exe, "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+            if model:
+                cmd.extend(["--model", model])
+            if effort:
+                cmd.extend(["--effort", effort])
+            if is_new:
+                cmd.extend(["--session-id", session_id])
+                if label:
+                    cmd.extend(["--name", label])
+            else:
+                cmd.extend(["--resume", session_id])
+            cmd.append(prompt)
+            return cmd
+
+        if runtime == "agy":
+            exe = discover_sessions.find_agy_exe()
+            if not exe:
+                raise RuntimeError("Antigravity CLI executable (agy.exe) not found on this machine.")
+            cmd = [exe, "--output-format", "stream-json"]
+            if model:
+                cmd.extend(["--model", model])
+            if effort:
+                cmd.extend(["--effort", effort])
+            if not is_new and session_id:
+                cmd.extend(["--conversation", session_id])
+            cmd.append(f"--print={prompt}")
+            return cmd
+
+        raise ValueError(f"Unsupported runtime: {runtime!r} (expected 'claude' or 'agy')")
+
+    async def stream_turn(
+        self,
+        *,
+        runtime: str,
+        session_id: str,
+        prompt: str,
+        cwd: str = "",
+        is_new: bool = False,
+        label: str = "",
+        agent_id: str = "",
+        model: str = "",
+        effort: str = "",
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Execute one turn against ``session_id`` and yield normalized stream events."""
+        if self.is_busy(session_id):
+            yield {"type": "busy", "session_id": session_id, "error": "Session already has an active turn running."}
+            return
+
+        work_dir = cwd if cwd and Path(cwd).exists() else str(Path(__file__).resolve().parents[2])
+        cmd = self._build_command(
+            runtime, session_id, prompt, is_new=is_new, label=label, model=model, effort=effort
+        )
+        env = dict(os.environ)
+        if agent_id:
+            env["AGENT_ID"] = agent_id
+
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=work_dir,
+            env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        run = ActiveRun(session_id=session_id, runtime=runtime, process=proc, prompt=prompt)
+        async with self._lock:
+            self._active[session_id] = run
+
+        yield {
+            "type": "started",
+            "session_id": session_id,
+            "runtime": runtime,
+            "pid": proc.pid,
+            "cwd": work_dir,
+        }
+
+        stderr_chunks: list[str] = []
+
+        async def _drain_stderr() -> None:
+            assert proc.stderr is not None
+            while True:
+                line = await proc.stderr.readline()
+                if not line:
+                    break
+                stderr_chunks.append(line.decode("utf-8", errors="replace").rstrip())
+
+        stderr_task = asyncio.create_task(_drain_stderr())
+        emitted_delta = False
+        emitted_error = False
+        final_text_parts: list[str] = []
+
+        try:
+            assert proc.stdout is not None
+            while True:
+                raw = await proc.stdout.readline()
+                if not raw:
+                    break
+                decoded = raw.decode("utf-8", errors="replace")
+                for ev in _extract_stream_events(runtime, decoded):
+                    if ev.get("type") == "error":
+                        emitted_error = True
+                    elif ev.get("type") == "delta" and ev.get("text"):
+                        emitted_delta = True
+                        chunk = str(ev["text"])
+                        final_text_parts.append(chunk)
+                        run.text_parts.append(chunk)
+                    elif ev.get("type") == "tool" and ev.get("name"):
+                        tname = str(ev["name"])
+                        if tname not in run.tools:
+                            run.tools.append(tname)
+                    elif ev.get("type") == "result" and ev.get("text") and not emitted_delta:
+                        # If runtime didn't emit deltas before final result, emit text once
+                        chunk = str(ev["text"])
+                        yield {"type": "delta", "text": chunk}
+                        final_text_parts.append(chunk)
+                        run.text_parts.append(chunk)
+                    yield ev
+            await proc.wait()
+            await stderr_task
+            if proc.returncode != 0 and not run.stopped and not emitted_error:
+                err_msg = "\n".join(stderr_chunks[-10:]).strip() or f"Process exited with code {proc.returncode}"
+                yield {"type": "error", "error": err_msg, "exit_code": proc.returncode}
+            yield {
+                "type": "done",
+                "session_id": session_id,
+                "exit_code": proc.returncode,
+                "stopped": run.stopped,
+                "text": "".join(final_text_parts),
+            }
+        finally:
+            if not stderr_task.done():
+                stderr_task.cancel()
+            async with self._lock:
+                if self._active.get(session_id) is run:
+                    del self._active[session_id]

@@ -1,0 +1,503 @@
+#!/usr/bin/env python3
+"""Fast local session discovery and transcript reader for Antigravity (agy) and Claude Code.
+
+Pure standard-library module. Uses bounded tail-reads on large Claude JSONL files
+so discovery across dozens of multi-hundred-MB sessions stays sub-second.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from typing import Any, Optional
+
+VERSION_SPLIT_RE = re.compile(r"(\d+)")
+
+
+def _version_sort_key(path: Path) -> tuple[object, ...]:
+    parts = VERSION_SPLIT_RE.split(path.parent.parent.name)
+    return tuple(int(p) if p.isdigit() else p for p in parts)
+
+
+def find_agy_exe() -> Optional[str]:
+    """Locate ``agy.exe`` from PATH or default LocalAppData installation."""
+    found = shutil.which("agy")
+    if found:
+        return found
+    candidate = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
+    return str(candidate) if candidate.exists() else None
+
+
+def find_claude_exe() -> Optional[str]:
+    """Locate standalone ``claude`` or newest bundled Claude Desktop ``claude.exe``."""
+    found = shutil.which("claude")
+    if found:
+        return found
+    base = Path(os.environ.get("APPDATA", "")) / "Claude" / "claude-code"
+    if not base.exists():
+        return None
+    candidates = list(base.glob("*/*/claude.exe"))
+    if not candidates:
+        candidates = list(base.glob("*/claude.exe"))
+    if not candidates:
+        return None
+    candidates.sort(key=_version_sort_key, reverse=True)
+    return str(candidates[0])
+
+
+def _read_head_and_tail_lines(path: Path, head_bytes: int = 16384, tail_bytes: int = 98304) -> tuple[list[str], list[str]]:
+    size = path.stat().st_size
+    with path.open("rb") as fh:
+        head_raw = fh.read(min(size, head_bytes))
+        head_lines = head_raw.decode("utf-8", errors="replace").splitlines()
+        if size <= tail_bytes:
+            return head_lines, head_lines
+        fh.seek(max(0, size - tail_bytes))
+        tail_raw = fh.read(tail_bytes)
+        tail_lines = tail_raw.decode("utf-8", errors="replace").splitlines()
+        # First line after mid-file seek is usually partial
+        if len(tail_lines) > 1:
+            tail_lines = tail_lines[1:]
+        return head_lines, tail_lines
+
+
+def _extract_claude_text(content: Any) -> tuple[str, list[str]]:
+    if isinstance(content, str):
+        return content.strip(), []
+    if not isinstance(content, list):
+        return "", []
+    texts: list[str] = []
+    tools: list[str] = []
+    for block in content:
+        if not isinstance(block, dict):
+            continue
+        btype = block.get("type")
+        if btype == "text" and isinstance(block.get("text"), str):
+            texts.append(block["text"].strip())
+        elif btype == "tool_use" and isinstance(block.get("name"), str):
+            tools.append(block["name"])
+    return "\n".join(t for t in texts if t), tools
+
+
+def _infer_cwd_from_claude_slug(slug: str) -> str:
+    # e.g. C--Users-Mark-Desktop-MyRepos-agent-systems -> best-effort display fallback
+    if len(slug) >= 3 and slug[1:3] == "--":
+        return f"{slug[0]}:\\{slug[3:].replace('-', '\\')}"
+    return slug
+
+
+def _parse_claude_session_meta(path: Path) -> dict[str, Any]:
+    stat = path.stat()
+    head_lines, tail_lines = _read_head_and_tail_lines(path)
+    session_id = path.stem
+    cwd = ""
+    title = ""
+    last_prompt = ""
+    first_user_text = ""
+    git_branch = ""
+    preview = ""
+
+    for line in head_lines:
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not cwd and isinstance(obj.get("cwd"), str):
+            cwd = obj["cwd"]
+        if not git_branch and isinstance(obj.get("gitBranch"), str):
+            git_branch = obj["gitBranch"]
+        if obj.get("type") == "user" and not first_user_text:
+            msg = obj.get("message")
+            if isinstance(msg, dict):
+                txt, _ = _extract_claude_text(msg.get("content"))
+                if txt and not txt.startswith("<"):
+                    first_user_text = txt[:140]
+
+    for line in tail_lines:
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        otype = obj.get("type")
+        if isinstance(obj.get("relocatedCwd"), str):
+            cwd = obj["relocatedCwd"]
+        elif isinstance(obj.get("cwd"), str):
+            cwd = obj["cwd"]
+        if isinstance(obj.get("gitBranch"), str) and obj["gitBranch"]:
+            git_branch = obj["gitBranch"]
+        if otype == "custom-title" and isinstance(obj.get("customTitle"), str):
+            title = obj["customTitle"].strip()
+        elif otype == "agent-name" and isinstance(obj.get("agentName"), str) and not title:
+            title = obj["agentName"].strip()
+        elif otype == "last-prompt" and isinstance(obj.get("lastPrompt"), str):
+            last_prompt = obj["lastPrompt"].strip()
+        elif otype in ("user", "assistant"):
+            msg = obj.get("message")
+            if isinstance(msg, dict):
+                txt, _ = _extract_claude_text(msg.get("content"))
+                if txt and not txt.startswith("<"):
+                    preview = txt[:180]
+
+    display_title = title or (last_prompt[:80] if last_prompt else "") or (first_user_text[:80] if first_user_text else "") or session_id[:12]
+    return {
+        "runtime": "claude",
+        "session_id": session_id,
+        "title": display_title,
+        "cwd": cwd or _infer_cwd_from_claude_slug(path.parent.name),
+        "git_branch": git_branch,
+        "status": "idle",
+        "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+        "size_bytes": stat.st_size,
+        "transcript_path": str(path),
+        "preview": preview or last_prompt[:180],
+    }
+
+
+def discover_claude_sessions(limit: int = 50) -> list[dict[str, Any]]:
+    """Discover local Claude Code sessions sorted newest-first."""
+    projects_dir = Path.home() / ".claude" / "projects"
+    if not projects_dir.exists():
+        return []
+    files = [
+        p for p in projects_dir.glob("*/*.jsonl")
+        if p.is_file() and not p.stem.startswith("agent-")
+    ]
+    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+    results: list[dict[str, Any]] = []
+    for p in files[: max(1, limit)]:
+        try:
+            results.append(_parse_claude_session_meta(p))
+        except OSError:
+            continue
+    return results
+
+
+def discover_agy_sessions(limit: int = 40) -> list[dict[str, Any]]:
+    """Discover local Antigravity conversations via ``agy conversations list``."""
+    agy_exe = find_agy_exe()
+    sessions: dict[str, dict[str, Any]] = {}
+    brain_root = Path.home() / ".gemini" / "antigravity-cli" / "brain"
+
+    if agy_exe:
+        proc = subprocess.run(
+            [agy_exe, "conversations", "list", "--limit", str(max(1, limit)), "--sort", "age"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=8,
+            check=False,
+        )
+        if proc.returncode == 0:
+            # Lines look like:
+            # bd8c0f3b-...  6.8 MB    2026-12-25 08:07  active  Configure agy remote
+            row_re = re.compile(
+                r"^([0-9a-fA-F-]{36})\s+([0-9.]+\s+[KMG]?B)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$"
+            )
+            for line in proc.stdout.splitlines():
+                m = row_re.match(line.strip())
+                if not m:
+                    continue
+                cid, _size_str, mod_str, status, title = m.groups()
+                transcript = brain_root / cid / ".system_generated" / "logs" / "transcript.jsonl"
+                try:
+                    mod_iso = datetime.strptime(mod_str, "%Y-%m-%d %H:%M").astimezone(timezone.utc).isoformat()
+                except ValueError:
+                    mod_iso = mod_str
+                sessions[cid] = {
+                    "runtime": "agy",
+                    "session_id": cid,
+                    "title": title.strip() or cid[:12],
+                    "cwd": "",
+                    "git_branch": "",
+                    "status": status.strip(),
+                    "modified_at": mod_iso,
+                    "size_bytes": transcript.stat().st_size if transcript.exists() else 0,
+                    "transcript_path": str(transcript) if transcript.exists() else "",
+                    "preview": "",
+                }
+
+    # Supplement with any brain transcript directories not returned above
+    if brain_root.exists():
+        for tpath in sorted(
+            brain_root.glob("*/.system_generated/logs/transcript.jsonl"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )[:limit]:
+            cid = tpath.parent.parent.parent.name
+            if cid not in sessions:
+                stat = tpath.stat()
+                sessions[cid] = {
+                    "runtime": "agy",
+                    "session_id": cid,
+                    "title": cid[:12],
+                    "cwd": "",
+                    "git_branch": "",
+                    "status": "idle",
+                    "modified_at": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
+                    "size_bytes": stat.st_size,
+                    "transcript_path": str(tpath),
+                    "preview": "",
+                }
+            # Extract a quick preview from tail of transcript
+            if not sessions[cid]["preview"]:
+                turns = read_agy_transcript(cid, limit=4)
+                if turns:
+                    sessions[cid]["preview"] = turns[-1]["text"][:180]
+
+    ordered = sorted(sessions.values(), key=lambda x: str(x.get("modified_at", "")), reverse=True)
+    return ordered[:limit]
+
+
+_USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
+_UPLOADED_IMG_RE = re.compile(r"^-\s+(.+?\.(?:png|jpe?g|webp|gif|bmp))\s*$", re.IGNORECASE | re.MULTILINE)
+_LOCAL_ATTACH_RE = re.compile(r"\n*\[Attached screenshot\(s\)[^\]]*\]\s*$", re.DOTALL)
+_CLAUDE_NOISE_PREFIXES = (
+    "<local-command-caveat>",
+    "<command-name>",
+    "<local-command-stdout>",
+    "<system-reminder>",
+    "<task-notification>",
+)
+
+
+def _clean_agy_user_text(raw: str) -> tuple[str, list[str]]:
+    """Strip <USER_REQUEST>/<ADDITIONAL_METADATA> wrappers and extract uploaded image paths."""
+    images = [m.group(1).strip() for m in _UPLOADED_IMG_RE.finditer(raw)]
+    blocks = [m.group(1).strip() for m in _USER_REQ_RE.finditer(raw)]
+    if blocks:
+        text = "\n\n".join(b for b in blocks if b)
+    else:
+        # Remove trailing <ADDITIONAL_METADATA> or <USER_SETTINGS_CHANGE> blocks if present
+        text = re.sub(r"<ADDITIONAL_METADATA>.*?</ADDITIONAL_METADATA>", "", raw, flags=re.DOTALL)
+        text = re.sub(r"<USER_SETTINGS_CHANGE>.*?</USER_SETTINGS_CHANGE>", "", text, flags=re.DOTALL)
+        text = text.strip()
+    text = _LOCAL_ATTACH_RE.sub("", text).strip()
+    return text, images
+
+
+def _format_tool_counts(tools: list[str]) -> list[str]:
+    """Collapse repeated tool names into clean counts (e.g. ``Bash ×3``)."""
+    counts: dict[str, int] = {}
+    order: list[str] = []
+    for name in tools:
+        if not name:
+            continue
+        if name not in counts:
+            order.append(name)
+            counts[name] = 0
+        counts[name] += 1
+    return [f"{n} ×{counts[n]}" if counts[n] > 1 else n for n in order]
+
+
+def _coalesce_turns(raw_turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge consecutive assistant steps (tool calls + text) into single clean bubbles."""
+    merged: list[dict[str, Any]] = []
+    for item in raw_turns:
+        role = item.get("role")
+        text = str(item.get("text") or "").strip()
+        tools = list(item.get("tools") or [])
+        attachments = list(item.get("attachments") or [])
+        if not text and not tools and not attachments:
+            continue
+        if role == "assistant" and merged and merged[-1]["role"] == "assistant":
+            prev = merged[-1]
+            if text:
+                prev["text"] = f"{prev['text']}\n\n{text}".strip() if prev["text"] else text
+            prev["_raw_tools"].extend(tools)
+            if item.get("timestamp"):
+                prev["timestamp"] = item["timestamp"]
+            if item.get("model") and not prev.get("model"):
+                prev["model"] = item["model"]
+        else:
+            entry = dict(item)
+            entry["text"] = text
+            entry["_raw_tools"] = list(tools)
+            entry["attachments"] = attachments
+            merged.append(entry)
+
+    out: list[dict[str, Any]] = []
+    for entry in merged:
+        raw_t = entry.pop("_raw_tools", [])
+        entry["tools"] = _format_tool_counts(raw_t)
+        out.append(entry)
+    return out
+
+
+def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Read recent user/assistant turns from an Antigravity ``transcript.jsonl``."""
+    tpath = (
+        Path.home()
+        / ".gemini"
+        / "antigravity-cli"
+        / "brain"
+        / session_id
+        / ".system_generated"
+        / "logs"
+        / "transcript.jsonl"
+    )
+    if not tpath.exists():
+        return []
+    _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=524288)
+    turns: list[dict[str, Any]] = []
+    for line in tail_lines:
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        otype = obj.get("type")
+        ts = obj.get("created_at") or ""
+        if otype == "USER_INPUT":
+            content = obj.get("content")
+            raw_text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+            text, img_paths = _clean_agy_user_text(raw_text)
+            attachments = [
+                {"name": Path(p).name, "path": p, "url": f"/api/local-image?path={p}"}
+                for p in img_paths
+                if Path(p).exists()
+            ]
+            if text or attachments:
+                turns.append(
+                    {
+                        "role": "user",
+                        "text": text,
+                        "tools": [],
+                        "attachments": attachments,
+                        "timestamp": ts,
+                    }
+                )
+        elif otype == "PLANNER_RESPONSE":
+            content = obj.get("content") or obj.get("response") or ""
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+            raw_tools = obj.get("tool_calls") or []
+            tools = []
+            if isinstance(raw_tools, list):
+                for tc in raw_tools:
+                    if isinstance(tc, dict) and tc.get("name"):
+                        tools.append(str(tc["name"]))
+            if text.strip() or tools:
+                turns.append(
+                    {
+                        "role": "assistant",
+                        "text": text.strip(),
+                        "tools": tools,
+                        "attachments": [],
+                        "model": obj.get("model") or "",
+                        "timestamp": ts,
+                    }
+                )
+    return _coalesce_turns(turns)[-max(1, limit) :]
+
+
+def _find_claude_transcript_path(session_id: str) -> Optional[Path]:
+    projects_dir = Path.home() / ".claude" / "projects"
+    if not projects_dir.exists():
+        return None
+    matches = list(projects_dir.glob(f"*/{session_id}.jsonl"))
+    return matches[0] if matches else None
+
+
+def read_claude_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Read recent user/assistant turns from a Claude Code session ``.jsonl``."""
+    tpath = _find_claude_transcript_path(session_id)
+    if tpath is None or not tpath.exists():
+        return []
+    _, tail_lines = _read_head_and_tail_lines(tpath, head_bytes=8192, tail_bytes=524288)
+    turns: list[dict[str, Any]] = []
+    for line in tail_lines:
+        if not line.strip():
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if obj.get("isMeta") is True:
+            continue
+        otype = obj.get("type")
+        if otype not in ("user", "assistant"):
+            continue
+        msg = obj.get("message")
+        if not isinstance(msg, dict):
+            continue
+        text, tools = _extract_claude_text(msg.get("content"))
+        if otype == "user":
+            if not text or any(text.lstrip().startswith(p) for p in _CLAUDE_NOISE_PREFIXES):
+                continue
+            text = _LOCAL_ATTACH_RE.sub("", text).strip()
+            if not text:
+                continue
+        if not text and not tools:
+            continue
+        turns.append(
+            {
+                "role": otype,
+                "text": text,
+                "tools": tools,
+                "attachments": [],
+                "model": str(msg.get("model") or ""),
+                "timestamp": str(obj.get("timestamp") or ""),
+            }
+        )
+    return _coalesce_turns(turns)[-max(1, limit) :]
+
+
+def read_transcript(runtime: str, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Read normalized transcript turns for either ``agy`` or ``claude``."""
+    if runtime == "agy":
+        return read_agy_transcript(session_id, limit=limit)
+    if runtime == "claude":
+        return read_claude_transcript(session_id, limit=limit)
+    return []
+
+
+def discover_all(limit_per_runtime: int = 40) -> dict[str, Any]:
+    """Return discovered binaries and sessions across both runtimes."""
+    agy_sessions = discover_agy_sessions(limit=limit_per_runtime)
+    claude_sessions = discover_claude_sessions(limit=limit_per_runtime)
+    combined = sorted(
+        [*agy_sessions, *claude_sessions],
+        key=lambda x: str(x.get("modified_at", "")),
+        reverse=True,
+    )
+    return {
+        "ok": True,
+        "binaries": {
+            "agy": find_agy_exe(),
+            "claude": find_claude_exe(),
+        },
+        "counts": {
+            "agy": len(agy_sessions),
+            "claude": len(claude_sessions),
+            "total": len(combined),
+        },
+        "sessions": combined,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Discover local Antigravity and Claude sessions.")
+    parser.add_argument("--limit", type=int, default=30)
+    parser.add_argument("--transcript", nargs=2, metavar=("RUNTIME", "SESSION_ID"), default=None)
+    args = parser.parse_args()
+    if args.transcript:
+        runtime, sid = args.transcript
+        print(json.dumps({"ok": True, "runtime": runtime, "session_id": sid, "turns": read_transcript(runtime, sid, limit=args.limit)}, indent=2, ensure_ascii=False))
+        return 0
+    print(json.dumps(discover_all(limit_per_runtime=args.limit), indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

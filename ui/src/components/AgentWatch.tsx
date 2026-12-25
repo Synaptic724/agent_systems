@@ -1,0 +1,1648 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ClipboardEvent, DragEvent } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  ExternalLink,
+  FolderPlus,
+  ImagePlus,
+  KeyRound,
+  ListEnd,
+  Megaphone,
+  Play,
+  Plus,
+  RefreshCw,
+  Send,
+  SlidersHorizontal,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
+import { api } from "../api";
+import { MacroBar } from "./MacroBar";
+import { MarkdownBody } from "./MarkdownBody";
+import type { RelayPayload } from "../App";
+import type {
+  AttachmentItem,
+  BoundSession,
+  ClaudeAuthStatus,
+  DiscoveredSession,
+  RuntimeKind,
+  TranscriptTurn,
+  UiGroup,
+} from "../types";
+
+interface QueuedTurn {
+  text: string;
+  attachments: AttachmentItem[];
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("Failed to read image file."));
+    reader.readAsDataURL(file);
+  });
+}
+
+const GROUP_COLORS = ["#d97757", "#4f86f7", "#38a169", "#b7791f", "#9b6dff", "#d53f8c"];
+
+interface Props {
+  refreshTick: number;
+  pendingRelay?: RelayPayload | null;
+  onRelayHandled?: () => void;
+}
+
+export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props) {
+  const [groups, setGroups] = useState<UiGroup[]>([]);
+  const [sessions, setSessions] = useState<BoundSession[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  // Per-session state so you can keep typing, attach screenshots, queue follow-ups, and run sessions in parallel
+  const [turnsBySession, setTurnsBySession] = useState<Record<string, TranscriptTurn[]>>({});
+  const [streamingBySession, setStreamingBySession] = useState<Record<string, boolean>>({});
+  const [queuesBySession, setQueuesBySession] = useState<Record<string, QueuedTurn[]>>({});
+  const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
+  const [attachmentsBySession, setAttachmentsBySession] = useState<Record<string, AttachmentItem[]>>({});
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [dragOver, setDragOver] = useState(false);
+  const [claudeAuth, setClaudeAuth] = useState<ClaudeAuthStatus | null>(null);
+  const [claudeLoginMsg, setClaudeLoginMsg] = useState("");
+
+  const [loadingBySession, setLoadingBySession] = useState<Record<string, boolean>>({});
+  const [errorsBySession, setErrorsBySession] = useState<Record<string, string>>({});
+  const [globalError, setGlobalError] = useState("");
+  const [copiedId, setCopiedId] = useState(false);
+
+  // Modals
+  const [showGroupModal, setShowGroupModal] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
+  const [newGroupColor, setNewGroupColor] = useState(GROUP_COLORS[0]);
+
+  // Group Broadcast modal
+  const [broadcastGroup, setBroadcastGroup] = useState<UiGroup | null>(null);
+  const [broadcastPrompt, setBroadcastPrompt] = useState("");
+
+  // Per-session settings modal
+  const [editingSession, setEditingSession] = useState<BoundSession | null>(null);
+  const [editLabel, setEditLabel] = useState("");
+  const [editCwd, setEditCwd] = useState("");
+  const [editAgentId, setEditAgentId] = useState("");
+  const [editModel, setEditModel] = useState("");
+  const [editEffort, setEditEffort] = useState("");
+  const [editSaving, setEditSaving] = useState(false);
+
+  const [showBindModal, setShowBindModal] = useState(false);
+  const [bindTab, setBindTab] = useState<"discover" | "manual">("discover");
+  const [discovered, setDiscovered] = useState<DiscoveredSession[]>([]);
+  const [discoverFilter, setDiscoverFilter] = useState("");
+  const [discoverRuntimeFilter, setDiscoverRuntimeFilter] = useState<"all" | RuntimeKind>("all");
+  const [bindSessionId, setBindSessionId] = useState("");
+  const [bindRuntime, setBindRuntime] = useState<RuntimeKind>("claude");
+  const [bindGroupId, setBindGroupId] = useState("default");
+  const [bindLabel, setBindLabel] = useState("");
+  const [bindCwd, setBindCwd] = useState("");
+  const [bindAgentId, setBindAgentId] = useState("");
+  const [bindSpawnNew, setBindSpawnNew] = useState(false);
+
+  const abortsRef = useRef<Record<string, AbortController>>({});
+  const streamingRef = useRef<Record<string, boolean>>({});
+  const queuesRef = useRef<Record<string, QueuedTurn[]>>({});
+  const stoppedManuallyRef = useRef<Record<string, boolean>>({});
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const checkClaudeAuth = useCallback(async () => {
+    try {
+      const res = await api.claudeAuthStatus();
+      setClaudeAuth(res);
+      if (res.loggedIn) setClaudeLoginMsg("");
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    checkClaudeAuth();
+  }, [checkClaudeAuth, refreshTick]);
+
+  useEffect(() => {
+    queuesRef.current = queuesBySession;
+  }, [queuesBySession]);
+
+  const setSessionError = useCallback((sid: string, msg: string) => {
+    setErrorsBySession((prev) => ({ ...prev, [sid]: msg }));
+  }, []);
+
+  const loadSidebar = useCallback(async () => {
+    try {
+      const [gRes, sRes] = await Promise.all([api.listGroups(), api.listSessions()]);
+      setGroups(gRes.groups);
+      setSessions(sRes.sessions);
+      setSelectedId((prev) => {
+        if (prev && sRes.sessions.some((s) => s.session_id === prev)) return prev;
+        return sRes.sessions[0]?.session_id || "";
+      });
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  useEffect(() => {
+    loadSidebar();
+  }, [loadSidebar, refreshTick]);
+
+  const selectedSession = useMemo(
+    () => sessions.find((s) => s.session_id === selectedId) || null,
+    [sessions, selectedId]
+  );
+
+  const turns = selectedId ? turnsBySession[selectedId] || [] : [];
+  const isStreaming = selectedId ? Boolean(streamingBySession[selectedId]) : false;
+  const isLoadingSelected = selectedId ? Boolean(loadingBySession[selectedId]) : false;
+  const activeError = (selectedId ? errorsBySession[selectedId] : "") || globalError;
+  const queuedMessages = selectedId ? queuesBySession[selectedId] || [] : [];
+  const prompt = selectedId ? draftsBySession[selectedId] || "" : "";
+  const pendingAttachments = selectedId ? attachmentsBySession[selectedId] || [] : [];
+
+  const setPromptForSelected = (val: string) => {
+    if (!selectedId) return;
+    setDraftsBySession((prev) => ({ ...prev, [selectedId]: val }));
+  };
+
+  const uploadFilesForSelected = async (files: FileList | File[]) => {
+    if (!selectedId) return;
+    const sid = selectedId;
+    const imgFiles = Array.from(files).filter((f) => f.type.startsWith("image/"));
+    if (imgFiles.length === 0) return;
+    setUploadingImage(true);
+    setSessionError(sid, "");
+    try {
+      const uploaded: AttachmentItem[] = [];
+      for (const file of imgFiles) {
+        const dataUrl = await readFileAsDataUrl(file);
+        const res = await api.uploadImage(file.name || "screenshot.png", file.type || "image/png", dataUrl);
+        uploaded.push({ name: res.name, path: res.path, url: res.url });
+      }
+      setAttachmentsBySession((prev) => ({
+        ...prev,
+        [sid]: [...(prev[sid] || []), ...uploaded],
+      }));
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    const imgs: File[] = [];
+    for (const item of Array.from(items)) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const f = item.getAsFile();
+        if (f) imgs.push(f);
+      }
+    }
+    if (imgs.length > 0) {
+      e.preventDefault();
+      void uploadFilesForSelected(imgs);
+    }
+  };
+
+  const handleDrop = (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setDragOver(false);
+    if (e.dataTransfer?.files?.length) {
+      void uploadFilesForSelected(e.dataTransfer.files);
+    }
+  };
+
+  const removeAttachment = (idx: number) => {
+    if (!selectedId) return;
+    setAttachmentsBySession((prev) => ({
+      ...prev,
+      [selectedId]: (prev[selectedId] || []).filter((_, i) => i !== idx),
+    }));
+  };
+
+  const handleClaudeLogin = async () => {
+    try {
+      const res = await api.claudeAuthLogin();
+      setClaudeLoginMsg(
+        res.message || "Opened PowerShell to run `claude auth login`. Complete sign-in, then click Recheck."
+      );
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const loadTranscript = useCallback(
+    async (sid: string) => {
+      if (!sid) return;
+      if (streamingRef.current[sid]) return;
+      setLoadingBySession((prev) => ({ ...prev, [sid]: true }));
+      setSessionError(sid, "");
+      try {
+        const res = await api.getTranscript(sid, 80);
+        // If this session started streaming while the fetch was in flight, keep the live stream state
+        if (streamingRef.current[sid]) return;
+
+        // Start with clean disk turns, then merge any newer app-side turns (e.g. errors/screenshots not written to disk)
+        const loaded: TranscriptTurn[] = [...res.disk_turns];
+        const lastDiskTs = loaded.length > 0 ? Date.parse(loaded[loaded.length - 1].timestamp || "") || 0 : 0;
+
+        for (const t of res.app_turns) {
+          const tMs = Date.parse(t.created_at || "") || 0;
+          const isNewerThanDisk = lastDiskTs === 0 || tMs > lastDiskTs + 1500;
+          if (!isNewerThanDisk && t.status !== "error") continue;
+
+          // Avoid duplicating a user prompt that is already the last disk turn
+          const duplicatePrompt =
+            loaded.length >= 2 &&
+            loaded[loaded.length - 2]?.role === "user" &&
+            loaded[loaded.length - 2]?.text.trim() === t.prompt.trim();
+          if (duplicatePrompt && t.status !== "error") continue;
+
+          loaded.push({
+            role: "user",
+            text: t.prompt,
+            tools: [],
+            attachments: t.attachments || [],
+            timestamp: t.created_at,
+          });
+          if (t.response_text || (t.tools_used && t.tools_used.length > 0)) {
+            loaded.push({
+              role: "assistant",
+              text: t.response_text,
+              tools: t.tools_used || [],
+              timestamp: t.created_at,
+              error: t.status === "error",
+            });
+          }
+        }
+
+        // If backend has a live turn running (e.g. after a reload), surface it non-destructively
+        if (res.active_turn) {
+          const alreadyHasPrompt =
+            loaded.length > 0 &&
+            loaded[loaded.length - 1].role === "user" &&
+            loaded[loaded.length - 1].text === res.active_turn.prompt;
+          if (!alreadyHasPrompt && res.active_turn.prompt) {
+            loaded.push({ role: "user", text: res.active_turn.prompt, tools: [] });
+          }
+          loaded.push({
+            role: "assistant",
+            text: res.active_turn.text || "(running...)",
+            tools: res.active_turn.tools || [],
+            streaming: true,
+          });
+        }
+        setTurnsBySession((prev) => ({ ...prev, [sid]: loaded }));
+      } catch (e) {
+        setSessionError(sid, e instanceof Error ? e.message : String(e));
+      } finally {
+        setLoadingBySession((prev) => ({ ...prev, [sid]: false }));
+      }
+    },
+    [setSessionError]
+  );
+
+  useEffect(() => {
+    if (selectedId && !streamingRef.current[selectedId]) {
+      loadTranscript(selectedId);
+    }
+  }, [selectedId, refreshTick, loadTranscript]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [turns, selectedId]);
+
+  const runTurnForSession = useCallback(
+    async (sid: string, text: string, attachments: AttachmentItem[] = []) => {
+      streamingRef.current[sid] = true;
+      stoppedManuallyRef.current[sid] = false;
+      setStreamingBySession((prev) => ({ ...prev, [sid]: true }));
+      setSessionError(sid, "");
+
+      const nowIso = new Date().toISOString();
+      setTurnsBySession((prev) => ({
+        ...prev,
+        [sid]: [
+          ...(prev[sid] || []),
+          { role: "user", text: text || "(screenshot)", tools: [], attachments, timestamp: nowIso },
+          { role: "assistant", text: "", tools: [], timestamp: nowIso, streaming: true },
+        ],
+      }));
+
+      const controller = new AbortController();
+      abortsRef.current[sid] = controller;
+
+      try {
+        await api.streamTurn(
+          sid,
+          text,
+          (ev) => {
+            if (ev.type === "delta" && ev.text) {
+              setTurnsBySession((prev) => {
+                const list = [...(prev[sid] || [])];
+                const last = list[list.length - 1];
+                if (last && last.role === "assistant") {
+                  list[list.length - 1] = { ...last, text: last.text + ev.text };
+                }
+                return { ...prev, [sid]: list };
+              });
+            } else if (ev.type === "tool" && ev.name) {
+              setTurnsBySession((prev) => {
+                const list = [...(prev[sid] || [])];
+                const last = list[list.length - 1];
+                if (last && last.role === "assistant" && !last.tools.includes(ev.name!)) {
+                  list[list.length - 1] = { ...last, tools: [...last.tools, ev.name!] };
+                }
+                return { ...prev, [sid]: list };
+              });
+            } else if (ev.type === "error" || ev.type === "busy") {
+              const msg = ev.error || "Turn failed";
+              setSessionError(sid, msg);
+              setTurnsBySession((prev) => {
+                const list = [...(prev[sid] || [])];
+                const last = list[list.length - 1];
+                if (last && last.role === "assistant") {
+                  list[list.length - 1] = {
+                    ...last,
+                    text: last.text || msg,
+                    streaming: false,
+                    error: true,
+                  };
+                }
+                return { ...prev, [sid]: list };
+              });
+            } else if (ev.type === "done") {
+              setTurnsBySession((prev) => {
+                const list = [...(prev[sid] || [])];
+                const last = list[list.length - 1];
+                if (last && last.role === "assistant") {
+                  list[list.length - 1] = {
+                    ...last,
+                    text: last.text || (ev.stopped ? "(stopped)" : "(no text response)"),
+                    streaming: false,
+                  };
+                }
+                return { ...prev, [sid]: list };
+              });
+            }
+          },
+          controller.signal,
+          attachments
+        );
+      } catch (e) {
+        if ((e as Error).name !== "AbortError") {
+          setSessionError(sid, e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        streamingRef.current[sid] = false;
+        delete abortsRef.current[sid];
+        setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+        loadSidebar();
+
+        // Automatically dispatch the next queued message unless user manually clicked Stop
+        if (!stoppedManuallyRef.current[sid]) {
+          const pending = queuesRef.current[sid] || [];
+          if (pending.length > 0) {
+            const [nextItem, ...rest] = pending;
+            queuesRef.current[sid] = rest;
+            setQueuesBySession((prev) => ({ ...prev, [sid]: rest }));
+            void runTurnForSession(sid, nextItem.text, nextItem.attachments);
+          }
+        }
+      }
+    },
+    [loadSidebar, setSessionError]
+  );
+
+  const openBindModal = async () => {
+    setShowBindModal(true);
+    setBindSessionId("");
+    setBindLabel("");
+    setBindCwd("");
+    setBindAgentId("");
+    setBindSpawnNew(false);
+    setDiscoverRuntimeFilter("all");
+    setDiscoverFilter("");
+    setBindGroupId(groups[0]?.group_id || "default");
+    try {
+      const res = await api.discoverSessions(100);
+      setDiscovered(res.sessions);
+    } catch {
+      setDiscovered([]);
+    }
+  };
+
+  const handleCreateGroup = async () => {
+    if (!newGroupName.trim()) return;
+    try {
+      await api.createGroup(newGroupName.trim(), newGroupColor);
+      setNewGroupName("");
+      setShowGroupModal(false);
+      await loadSidebar();
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDeleteGroup = async (groupId: string) => {
+    try {
+      await api.deleteGroup(groupId);
+      await loadSidebar();
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleBindSubmit = async () => {
+    if (!bindSpawnNew && !bindSessionId.trim()) {
+      setGlobalError("Pick a discovered session, paste a known session ID, or select Spawn new.");
+      return;
+    }
+    try {
+      const res = await api.bindSession({
+        session_id: bindSpawnNew ? "" : bindSessionId.trim(),
+        runtime: bindRuntime,
+        group_id: bindGroupId || "default",
+        label: bindLabel.trim(),
+        cwd: bindCwd.trim(),
+        agent_id: bindAgentId.trim(),
+        spawn_new: bindSpawnNew,
+      });
+      setShowBindModal(false);
+      await loadSidebar();
+      setSelectedId(res.session.session_id);
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleStart = async () => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    try {
+      await api.startSession(sid);
+      await loadSidebar();
+      await loadTranscript(sid);
+      // If queued messages were waiting while stopped, kick off the first one
+      const pending = queuesRef.current[sid] || [];
+      if (!streamingRef.current[sid] && pending.length > 0) {
+        const [nextItem, ...rest] = pending;
+        queuesRef.current[sid] = rest;
+        setQueuesBySession((prev) => ({ ...prev, [sid]: rest }));
+        void runTurnForSession(sid, nextItem.text, nextItem.attachments);
+      }
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleStop = async () => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    stoppedManuallyRef.current[sid] = true;
+    abortsRef.current[sid]?.abort();
+    try {
+      await api.stopSession(sid);
+      streamingRef.current[sid] = false;
+      setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+      await loadSidebar();
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleMoveGroup = async (groupId: string) => {
+    if (!selectedSession) return;
+    try {
+      await api.patchSession(selectedSession.session_id, { group_id: groupId });
+      await loadSidebar();
+    } catch (e) {
+      setSessionError(selectedSession.session_id, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleUnbind = async () => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    stoppedManuallyRef.current[sid] = true;
+    abortsRef.current[sid]?.abort();
+    try {
+      await api.unbindSession(sid);
+      setSelectedId("");
+      setTurnsBySession((prev) => {
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      });
+      setQueuesBySession((prev) => {
+        const next = { ...prev };
+        delete next[sid];
+        return next;
+      });
+      await loadSidebar();
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSubmitOrQueue = () => {
+    if (!selectedSession) return;
+    const text = prompt.trim();
+    const sid = selectedSession.session_id;
+    const atts = attachmentsBySession[sid] || [];
+    if (!text && atts.length === 0) return;
+
+    if (selectedSession.desired_state === "stopped") {
+      setSessionError(sid, "Session is stopped. Click Start first.");
+      return;
+    }
+
+    setDraftsBySession((prev) => ({ ...prev, [sid]: "" }));
+    setAttachmentsBySession((prev) => ({ ...prev, [sid]: [] }));
+
+    if (streamingRef.current[sid]) {
+      const updated = [...(queuesRef.current[sid] || []), { text, attachments: atts }];
+      queuesRef.current[sid] = updated;
+      setQueuesBySession((prev) => ({ ...prev, [sid]: updated }));
+      return;
+    }
+
+    void runTurnForSession(sid, text, atts);
+  };
+
+  const handleSendMacroNow = (macroText: string) => {
+    if (!selectedSession) return;
+    const text = macroText.trim();
+    if (!text) return;
+    const sid = selectedSession.session_id;
+    if (selectedSession.desired_state === "stopped") {
+      setSessionError(sid, "Session is stopped. Click Start first.");
+      return;
+    }
+    if (streamingRef.current[sid]) {
+      const updated = [...(queuesRef.current[sid] || []), { text, attachments: [] }];
+      queuesRef.current[sid] = updated;
+      setQueuesBySession((prev) => ({ ...prev, [sid]: updated }));
+      return;
+    }
+    void runTurnForSession(sid, text, []);
+  };
+
+  const removeQueuedItem = (index: number) => {
+    if (!selectedId) return;
+    const updated = (queuesRef.current[selectedId] || []).filter((_, i) => i !== index);
+    queuesRef.current[selectedId] = updated;
+    setQueuesBySession((prev) => ({ ...prev, [selectedId]: updated }));
+  };
+
+  // Handle incoming MessageHub -> AgentWatch relay triggers
+  const lastRelayIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!pendingRelay || pendingRelay.id === lastRelayIdRef.current) return;
+    lastRelayIdRef.current = pendingRelay.id;
+    const { sessionId, prompt: relayText } = pendingRelay;
+    setSelectedId(sessionId);
+    onRelayHandled?.();
+    if (streamingRef.current[sessionId]) {
+      const updated = [...(queuesRef.current[sessionId] || []), { text: relayText, attachments: [] }];
+      queuesRef.current[sessionId] = updated;
+      setQueuesBySession((prev) => ({ ...prev, [sessionId]: updated }));
+    } else {
+      void runTurnForSession(sessionId, relayText, []);
+    }
+  }, [pendingRelay, onRelayHandled, runTurnForSession]);
+
+  // Broadcast one prompt to every running session in a group simultaneously
+  const handleSendBroadcast = () => {
+    if (!broadcastGroup || !broadcastPrompt.trim()) return;
+    const text = broadcastPrompt.trim();
+    const targets = sessions.filter(
+      (s) => s.group_id === broadcastGroup.group_id && s.desired_state !== "stopped"
+    );
+    setBroadcastGroup(null);
+    setBroadcastPrompt("");
+    if (targets.length === 0) {
+      setGlobalError(`No running sessions in group "${broadcastGroup.name}".`);
+      return;
+    }
+    setSelectedId(targets[0].session_id);
+    for (const s of targets) {
+      const sid = s.session_id;
+      if (streamingRef.current[sid]) {
+        const updated = [...(queuesRef.current[sid] || []), { text, attachments: [] }];
+        queuesRef.current[sid] = updated;
+        setQueuesBySession((prev) => ({ ...prev, [sid]: updated }));
+      } else {
+        void runTurnForSession(sid, text, []);
+      }
+    }
+  };
+
+  const openSessionSettings = (s: BoundSession) => {
+    setEditingSession(s);
+    setEditLabel(s.label || "");
+    setEditCwd(s.cwd || "");
+    setEditAgentId(s.agent_id || "");
+    setEditModel(s.model || "");
+    setEditEffort(s.effort || "");
+  };
+
+  const handleSaveSessionSettings = async () => {
+    if (!editingSession || editSaving) return;
+    setEditSaving(true);
+    try {
+      await api.patchSession(editingSession.session_id, {
+        label: editLabel.trim(),
+        cwd: editCwd.trim(),
+        agent_id: editAgentId.trim(),
+        model: editModel.trim(),
+        effort: editEffort.trim(),
+      });
+      setEditingSession(null);
+      await loadSidebar();
+    } catch (e) {
+      setSessionError(editingSession.session_id, e instanceof Error ? e.message : String(e));
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleOpenNative = async (mode: "terminal" | "desktop" = "terminal") => {
+    if (!selectedSession) return;
+    try {
+      await api.openNativeSession(selectedSession.session_id, mode);
+    } catch (e) {
+      setSessionError(selectedSession.session_id, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const discoveredCounts = useMemo(() => {
+    let claude = 0;
+    let agy = 0;
+    for (const d of discovered) {
+      if (d.runtime === "claude") claude++;
+      else if (d.runtime === "agy") agy++;
+    }
+    return { all: discovered.length, claude, agy };
+  }, [discovered]);
+
+  const filteredDiscovered = useMemo(() => {
+    const q = discoverFilter.trim().toLowerCase();
+    return discovered.filter((d) => {
+      if (discoverRuntimeFilter !== "all" && d.runtime !== discoverRuntimeFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        d.session_id.toLowerCase().includes(q) ||
+        d.title.toLowerCase().includes(q) ||
+        d.cwd.toLowerCase().includes(q) ||
+        d.runtime.includes(q)
+      );
+    });
+  }, [discovered, discoverFilter, discoverRuntimeFilter]);
+
+  const ungrouped = sessions.filter(
+    (s) => !s.group_id || !groups.some((g) => g.group_id === s.group_id)
+  );
+
+  const copySessionId = () => {
+    if (!selectedSession) return;
+    navigator.clipboard?.writeText(selectedSession.session_id).catch(() => {});
+    setCopiedId(true);
+    setTimeout(() => setCopiedId(false), 1200);
+  };
+
+  return (
+    <div className="workspace">
+      {/* Left Sidebar: Groups & Bound Sessions */}
+      <aside className="sidebar">
+        <div className="sidebar-header">
+          <span className="sidebar-title">Session Groups</span>
+          <div style={{ display: "flex", gap: 4 }}>
+            <button
+              className="btn btn-sm btn-ghost"
+              onClick={() => setShowGroupModal(true)}
+              title="New Group"
+            >
+              <FolderPlus size={14} />
+            </button>
+            <button className="btn btn-sm btn-primary" onClick={openBindModal}>
+              <Plus size={13} />
+              Bind
+            </button>
+          </div>
+        </div>
+
+        <div className="sidebar-body">
+          {groups.map((g) => {
+            const members = sessions.filter((s) => s.group_id === g.group_id);
+            const isCollapsed = Boolean(collapsed[g.group_id]);
+            return (
+              <div className="group-section" key={g.group_id}>
+                <div
+                  className="group-header"
+                  onClick={() =>
+                    setCollapsed((prev) => ({ ...prev, [g.group_id]: !prev[g.group_id] }))
+                  }
+                >
+                  <div className="group-header-left">
+                    {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                    <span className="group-color" style={{ background: g.color }} />
+                    <span>{g.name}</span>
+                    <span className="group-count">{members.length}</span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                    {members.length > 0 && (
+                      <button
+                        className="btn btn-ghost btn-icon"
+                        title={`Broadcast prompt to all ${members.length} session(s) in ${g.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setBroadcastGroup(g);
+                          setBroadcastPrompt("");
+                        }}
+                      >
+                        <Megaphone size={12} />
+                      </button>
+                    )}
+                    {g.group_id !== "default" && (
+                      <button
+                        className="btn btn-ghost btn-icon"
+                        title="Delete group"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteGroup(g.group_id);
+                        }}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {!isCollapsed &&
+                  members.map((s) => {
+                    const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
+                    const qLen = (queuesBySession[s.session_id] || []).length;
+                    return (
+                      <div
+                        key={s.session_id}
+                        className={`session-item ${s.session_id === selectedId ? "selected" : ""}`}
+                        onClick={() => setSelectedId(s.session_id)}
+                      >
+                        <div className="session-item-top">
+                          <span className="session-name">
+                            {s.label || s.discovered_title || s.session_id.slice(0, 12)}
+                          </span>
+                          <span
+                            className={`dot ${
+                              sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
+                            }`}
+                            title={sBusy ? "Running turn" : s.desired_state}
+                          />
+                        </div>
+                        <div className="session-meta">
+                          <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>
+                          <span>{s.session_id.slice(0, 8)}</span>
+                          {qLen > 0 && <span className="badge badge-state-busy">+{qLen} q</span>}
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            );
+          })}
+
+          {ungrouped.length > 0 && (
+            <div className="group-section">
+              <div className="group-header">
+                <div className="group-header-left">
+                  <span>Ungrouped</span>
+                  <span className="group-count">{ungrouped.length}</span>
+                </div>
+              </div>
+              {ungrouped.map((s) => {
+                const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
+                return (
+                  <div
+                    key={s.session_id}
+                    className={`session-item ${s.session_id === selectedId ? "selected" : ""}`}
+                    onClick={() => setSelectedId(s.session_id)}
+                  >
+                    <div className="session-item-top">
+                      <span className="session-name">{s.label || s.session_id.slice(0, 12)}</span>
+                      <span
+                        className={`dot ${
+                          sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
+                        }`}
+                      />
+                    </div>
+                    <div className="session-meta">
+                      <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>
+                      <span>{s.session_id.slice(0, 8)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {sessions.length === 0 && (
+            <div style={{ padding: "18px 10px", fontSize: 12.5, color: "var(--text-muted)" }}>
+              No sessions bound yet. Click <strong>Bind</strong> to pick a local Claude/Agy session
+              or paste a known session ID.
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* Main Chat Pane */}
+      <main className="main-pane">
+        {selectedSession ? (
+          <>
+            <div className="pane-header">
+              <div className="pane-header-info">
+                <div className="pane-title-row">
+                  <span className={`badge badge-${selectedSession.runtime}`}>
+                    {selectedSession.runtime}
+                  </span>
+                  <span className="pane-title">
+                    {selectedSession.label || selectedSession.discovered_title || "Session"}
+                  </span>
+                  <span
+                    className={`badge ${
+                      isStreaming || selectedSession.busy
+                        ? "badge-state-busy"
+                        : selectedSession.desired_state === "stopped"
+                        ? "badge-state-stopped"
+                        : "badge-state-running"
+                    }`}
+                  >
+                    {isStreaming || selectedSession.busy
+                      ? "running turn"
+                      : selectedSession.desired_state}
+                  </span>
+                </div>
+                <div className="pane-sub">
+                  <button className="mono-chip" onClick={copySessionId} title="Copy session ID">
+                    <Copy size={10} style={{ marginRight: 4 }} />
+                    {copiedId ? "Copied!" : selectedSession.session_id}
+                  </button>
+                  {selectedSession.agent_id && (
+                    <span className="tool-pill">@{selectedSession.agent_id}</span>
+                  )}
+                  {(selectedSession.model || selectedSession.effort) && (
+                    <span className="tool-pill">
+                      {[selectedSession.model, selectedSession.effort].filter(Boolean).join(" · ")}
+                    </span>
+                  )}
+                  {selectedSession.cwd && <span>{selectedSession.cwd}</span>}
+                </div>
+              </div>
+
+              <div className="pane-actions">
+                <select
+                  className="select"
+                  value={selectedSession.group_id || "default"}
+                  onChange={(e) => handleMoveGroup(e.target.value)}
+                  title="Assign to group"
+                >
+                  {groups.map((g) => (
+                    <option key={g.group_id} value={g.group_id}>
+                      Group: {g.name}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  className="btn btn-sm"
+                  onClick={() => openSessionSettings(selectedSession)}
+                  title="Edit label, cwd, linked NATS agent, model & effort"
+                >
+                  <SlidersHorizontal size={13} />
+                </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={() =>
+                    handleOpenNative(selectedSession.runtime === "claude" ? "desktop" : "terminal")
+                  }
+                  title={
+                    selectedSession.runtime === "claude"
+                      ? "Open in Claude Desktop (Shift+Click for terminal)"
+                      : "Open in native PowerShell terminal"
+                  }
+                  onMouseDown={(e) => {
+                    if (e.shiftKey && selectedSession.runtime === "claude") {
+                      e.preventDefault();
+                      void handleOpenNative("terminal");
+                    }
+                  }}
+                >
+                  <ExternalLink size={13} />
+                </button>
+                <button
+                  className="btn btn-sm btn-start"
+                  onClick={handleStart}
+                  disabled={selectedSession.desired_state === "running" && !isStreaming}
+                  title="Mark session active / ready"
+                >
+                  <Play size={13} />
+                  Start
+                </button>
+                <button
+                  className="btn btn-sm btn-stop"
+                  onClick={handleStop}
+                  disabled={selectedSession.desired_state === "stopped" && !isStreaming}
+                  title="Stop active turn & pause session"
+                >
+                  <Square size={13} />
+                  Stop
+                </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => loadTranscript(selectedSession.session_id)}
+                  disabled={isStreaming}
+                  title="Reload transcript from disk"
+                >
+                  <RefreshCw size={13} />
+                </button>
+                <button
+                  className="btn btn-sm btn-ghost"
+                  onClick={handleUnbind}
+                  title="Unbind session from AgentWatch"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            </div>
+
+            <div className="messages-scroll" ref={scrollRef}>
+              {activeError && <div className="inline-error">{activeError}</div>}
+              {isLoadingSelected && turns.length === 0 && (
+                <div style={{ textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
+                  Loading session transcript...
+                </div>
+              )}
+              {!isLoadingSelected && turns.length === 0 && (
+                <div className="empty-state">
+                  <h3>
+                    Ready to talk to {selectedSession.label || selectedSession.session_id.slice(0, 8)}
+                  </h3>
+                  <p>
+                    Ask <em>"yo tell me what's going on in your chat"</em> or send any follow-up
+                    prompt directly into this {selectedSession.runtime} session.
+                  </p>
+                </div>
+              )}
+              {turns.map((t, idx) => (
+                <div key={idx} className={`turn-card ${t.role} ${t.error ? "error" : ""}`}>
+                  <div className="turn-header">
+                    <span className="turn-role">
+                      {t.role === "user"
+                        ? "You"
+                        : selectedSession.runtime === "claude"
+                        ? "Claude"
+                        : "Antigravity"}
+                      {t.streaming && <span className="badge badge-state-busy">streaming</span>}
+                    </span>
+                    {t.timestamp && (
+                      <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
+                        {t.timestamp.slice(11, 19)}
+                      </span>
+                    )}
+                  </div>
+                  {t.tools.length > 0 && (
+                    <div className="tool-pills">
+                      {t.tools.map((tool) => (
+                        <span key={tool} className="tool-pill">
+                          {tool}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {t.attachments && t.attachments.length > 0 && (
+                    <div className="turn-attachments">
+                      {t.attachments.map((att, aIdx) => (
+                        <a key={aIdx} href={att.url} target="_blank" rel="noreferrer">
+                          <img
+                            className="turn-attachment-img"
+                            src={att.url}
+                            alt={att.name || "screenshot"}
+                          />
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                  {t.text && <MarkdownBody text={t.text} />}
+                </div>
+              ))}
+            </div>
+
+            <div className="composer-wrap">
+              {selectedSession.runtime === "claude" && claudeAuth && !claudeAuth.loggedIn && (
+                <div className="auth-banner">
+                  <span>
+                    {claudeLoginMsg ||
+                      "Claude Code CLI isn't logged in yet (separate from Claude Desktop). Sign in once to enable Claude turns."}
+                  </span>
+                  <div style={{ display: "flex", gap: 6 }}>
+                    <button className="btn btn-sm btn-primary" onClick={handleClaudeLogin}>
+                      <KeyRound size={12} />
+                      Login to Claude CLI
+                    </button>
+                    <button className="btn btn-sm" onClick={checkClaudeAuth}>
+                      <RefreshCw size={12} />
+                      Recheck
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {selectedSession.desired_state === "stopped" && (
+                <div className="stopped-banner">
+                  <span>This session is stopped. Click Start to resume sending turns.</span>
+                  <button className="btn btn-sm btn-start" onClick={handleStart}>
+                    <Play size={12} />
+                    Start
+                  </button>
+                </div>
+              )}
+
+              {queuedMessages.length > 0 && (
+                <div className="queue-strip">
+                  <div className="queue-strip-title">
+                    <ListEnd size={12} />
+                    <span>Queued ({queuedMessages.length}) — sends automatically after current turn</span>
+                  </div>
+                  {queuedMessages.map((qItem, i) => (
+                    <div className="queue-item" key={i}>
+                      <span className="queue-item-num">#{i + 1}</span>
+                      <span className="queue-item-text">
+                        {qItem.text || "(screenshot)"}
+                        {qItem.attachments.length > 0 ? ` [+${qItem.attachments.length} img]` : ""}
+                      </span>
+                      <button
+                        className="btn btn-ghost btn-icon"
+                        onClick={() => removeQueuedItem(i)}
+                        title="Remove from queue"
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <MacroBar
+                refreshTick={refreshTick}
+                disabled={selectedSession.desired_state === "stopped"}
+                currentDraft={prompt}
+                contextVars={{
+                  session_id: selectedSession.session_id,
+                  label: selectedSession.label || selectedSession.discovered_title,
+                  runtime: selectedSession.runtime,
+                  cwd: selectedSession.cwd,
+                }}
+                onInsert={(txt) =>
+                  setPromptForSelected(prompt.trim() ? `${prompt.trim()}\n\n${txt}` : txt)
+                }
+                onSendNow={handleSendMacroNow}
+              />
+
+              <div
+                className={`composer-box ${dragOver ? "drag-over" : ""}`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={handleDrop}
+              >
+                {pendingAttachments.length > 0 && (
+                  <div className="attachments-strip">
+                    {pendingAttachments.map((att, idx) => (
+                      <div className="attachment-chip" key={att.url + idx}>
+                        <img className="attachment-thumb" src={att.url} alt={att.name} />
+                        <button
+                          className="attachment-remove"
+                          onClick={() => removeAttachment(idx)}
+                          title="Remove image"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <textarea
+                  className="composer-textarea"
+                  placeholder={
+                    isStreaming
+                      ? "Streaming response... keep typing or paste a screenshot (Ctrl+V) and press Enter to queue"
+                      : `Message ${selectedSession.label || selectedSession.runtime} session... (Ctrl+V or drop screenshots, Enter to send)`
+                  }
+                  value={prompt}
+                  disabled={selectedSession.desired_state === "stopped"}
+                  onChange={(e) => setPromptForSelected(e.target.value)}
+                  onPaste={handlePaste}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      handleSubmitOrQueue();
+                    }
+                  }}
+                />
+                <div className="composer-footer">
+                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      style={{ display: "none" }}
+                      onChange={(e) => {
+                        if (e.target.files?.length) {
+                          void uploadFilesForSelected(e.target.files);
+                          e.target.value = "";
+                        }
+                      }}
+                    />
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={selectedSession.desired_state === "stopped" || uploadingImage}
+                      title="Attach screenshot (or Ctrl+V / drag-and-drop)"
+                    >
+                      <ImagePlus size={14} />
+                      {uploadingImage ? "Uploading..." : "Image"}
+                    </button>
+                    <span className="composer-hint">
+                      {selectedSession.runtime} · {selectedSession.session_id.slice(0, 12)}
+                      {isStreaming ? " · streaming (Enter queues next)" : ""}
+                    </span>
+                  </div>
+                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    {isStreaming && (
+                      <button className="btn btn-sm btn-stop" onClick={handleStop}>
+                        <Square size={12} />
+                        Stop Turn
+                      </button>
+                    )}
+                    <button
+                      className="btn btn-sm btn-primary"
+                      onClick={handleSubmitOrQueue}
+                      disabled={
+                        (!prompt.trim() && pendingAttachments.length === 0) ||
+                        selectedSession.desired_state === "stopped"
+                      }
+                    >
+                      {isStreaming ? <ListEnd size={12} /> : <Send size={12} />}
+                      {isStreaming ? "Queue" : "Send"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : (
+          <div className="empty-state">
+            <h3>AgentWatch</h3>
+            <p>
+              Organize your Antigravity &amp; Claude Code sessions into groups, bind known session
+              IDs, and chat directly from outside either CLI.
+            </p>
+            <button className="btn btn-primary" onClick={openBindModal}>
+              <Plus size={14} />
+              Bind Known Session ID
+            </button>
+          </div>
+        )}
+      </main>
+
+      {/* New Group Modal */}
+      {showGroupModal && (
+        <div className="modal-backdrop" onClick={() => setShowGroupModal(false)}>
+          <div className="modal" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Create Session Group</h3>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowGroupModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="field">
+                <label>Group Name</label>
+                <input
+                  className="input"
+                  autoFocus
+                  placeholder="e.g. Backend Team, Research, Infra"
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && handleCreateGroup()}
+                />
+              </div>
+              <div className="field">
+                <label>Accent Color</label>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {GROUP_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      onClick={() => setNewGroupColor(c)}
+                      style={{
+                        width: 24,
+                        height: 24,
+                        borderRadius: 6,
+                        background: c,
+                        border: newGroupColor === c ? "2px solid var(--text)" : "2px solid transparent",
+                        cursor: "pointer",
+                      }}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn" onClick={() => setShowGroupModal(false)}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" onClick={handleCreateGroup}>
+                Create Group
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Bind Session Modal */}
+      {showBindModal && (
+        <div className="modal-backdrop" onClick={() => setShowBindModal(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h3>Bind Session to Group</h3>
+              <button className="btn btn-ghost btn-icon" onClick={() => setShowBindModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="mode-tabs" style={{ alignSelf: "flex-start" }}>
+                <button
+                  className={`mode-tab ${bindTab === "discover" ? "active" : ""}`}
+                  onClick={() => {
+                    setBindTab("discover");
+                    setBindSpawnNew(false);
+                  }}
+                >
+                  Discovered ({discovered.length})
+                </button>
+                <button
+                  className={`mode-tab ${bindTab === "manual" ? "active" : ""}`}
+                  onClick={() => setBindTab("manual")}
+                >
+                  Paste Session ID / Spawn New
+                </button>
+              </div>
+
+              {bindTab === "discover" && (
+                <>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <div className="mode-tabs">
+                      <button
+                        className={`mode-tab ${discoverRuntimeFilter === "all" ? "active" : ""}`}
+                        onClick={() => setDiscoverRuntimeFilter("all")}
+                      >
+                        All ({discoveredCounts.all})
+                      </button>
+                      <button
+                        className={`mode-tab ${discoverRuntimeFilter === "claude" ? "active" : ""}`}
+                        onClick={() => setDiscoverRuntimeFilter("claude")}
+                      >
+                        Claude ({discoveredCounts.claude})
+                      </button>
+                      <button
+                        className={`mode-tab ${discoverRuntimeFilter === "agy" ? "active" : ""}`}
+                        onClick={() => setDiscoverRuntimeFilter("agy")}
+                      >
+                        Agy ({discoveredCounts.agy})
+                      </button>
+                    </div>
+                    <input
+                      className="input"
+                      style={{ flex: 1, minWidth: 180 }}
+                      placeholder="Filter by session ID, title, or cwd..."
+                      value={discoverFilter}
+                      onChange={(e) => setDiscoverFilter(e.target.value)}
+                    />
+                  </div>
+                  <div className="discovered-list">
+                    {filteredDiscovered.map((d) => (
+                      <div
+                        key={`${d.runtime}:${d.session_id}`}
+                        className={`discovered-row ${bindSessionId === d.session_id ? "selected" : ""}`}
+                        onClick={() => {
+                          setBindSessionId(d.session_id);
+                          setBindRuntime(d.runtime);
+                          setBindLabel(d.title.slice(0, 48));
+                          setBindCwd(d.cwd);
+                          setBindSpawnNew(false);
+                        }}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                          <strong style={{ fontSize: 13 }}>{d.title}</strong>
+                          <span className={`badge badge-${d.runtime}`}>{d.runtime}</span>
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            fontFamily: "var(--font-mono)",
+                            color: "var(--text-muted)",
+                          }}
+                        >
+                          {d.session_id} {d.cwd ? `· ${d.cwd}` : ""}
+                        </div>
+                      </div>
+                    ))}
+                    {filteredDiscovered.length === 0 && (
+                      <div style={{ padding: 14, color: "var(--text-muted)", fontSize: 12.5 }}>
+                        No matching local sessions found.
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+
+              {bindTab === "manual" && (
+                <>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+                    <input
+                      type="checkbox"
+                      checked={bindSpawnNew}
+                      onChange={(e) => setBindSpawnNew(e.target.checked)}
+                    />
+                    Spawn a brand-new session UUID instead of binding an existing ID
+                  </label>
+                  {!bindSpawnNew && (
+                    <div className="field">
+                      <label>Known Session / Conversation ID</label>
+                      <input
+                        className="input"
+                        style={{ fontFamily: "var(--font-mono)" }}
+                        placeholder="e.g. bd8c0f3b-a9d1-4179-b100-79753bf6ec51"
+                        value={bindSessionId}
+                        onChange={(e) => setBindSessionId(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="field-row">
+                <div className="field">
+                  <label>Runtime</label>
+                  <select
+                    className="select"
+                    value={bindRuntime}
+                    onChange={(e) => setBindRuntime(e.target.value as RuntimeKind)}
+                  >
+                    <option value="claude">Claude Code (claude)</option>
+                    <option value="agy">Antigravity (agy)</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Group</label>
+                  <select
+                    className="select"
+                    value={bindGroupId}
+                    onChange={(e) => setBindGroupId(e.target.value)}
+                  >
+                    {groups.map((g) => (
+                      <option key={g.group_id} value={g.group_id}>
+                        {g.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="field-row">
+                <div className="field">
+                  <label>Label</label>
+                  <input
+                    className="input"
+                    placeholder="Friendly display name"
+                    value={bindLabel}
+                    onChange={(e) => setBindLabel(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Working Directory (cwd)</label>
+                  <input
+                    className="input"
+                    placeholder="C:\Users\Mark\Desktop\MyRepos\agent_systems"
+                    value={bindCwd}
+                    onChange={(e) => setBindCwd(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn" onClick={() => setShowBindModal(false)}>
+                Cancel
+              </button>
+              <button className="btn btn-primary" onClick={handleBindSubmit}>
+                Bind Session
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Group Broadcast Modal */}
+      {broadcastGroup && (
+        <div className="modal-backdrop" onClick={() => setBroadcastGroup(null)}>
+          <div className="modal" style={{ maxWidth: 600 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Megaphone size={15} />
+                <h3>Broadcast to Group: {broadcastGroup.name}</h3>
+              </div>
+              <button className="btn btn-ghost btn-icon" onClick={() => setBroadcastGroup(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                Sends in parallel to all running sessions in <strong>{broadcastGroup.name}</strong> (
+                {
+                  sessions.filter(
+                    (s) => s.group_id === broadcastGroup.group_id && s.desired_state !== "stopped"
+                  ).length
+                }{" "}
+                active):{" "}
+                {sessions
+                  .filter(
+                    (s) => s.group_id === broadcastGroup.group_id && s.desired_state !== "stopped"
+                  )
+                  .map((s) => s.label || s.session_id.slice(0, 8))
+                  .join(", ") || "none"}
+              </div>
+              <MacroBar
+                refreshTick={refreshTick}
+                currentDraft={broadcastPrompt}
+                onInsert={(txt) =>
+                  setBroadcastPrompt((prev) => (prev.trim() ? `${prev.trim()}\n\n${txt}` : txt))
+                }
+                onSendNow={(txt) => setBroadcastPrompt(txt)}
+              />
+              <div className="field">
+                <label>Broadcast Prompt</label>
+                <textarea
+                  className="input"
+                  rows={5}
+                  autoFocus
+                  style={{ resize: "vertical", lineHeight: 1.45 }}
+                  placeholder="Type a prompt or pick a macro above to fire to every active session in this group..."
+                  value={broadcastPrompt}
+                  onChange={(e) => setBroadcastPrompt(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn" onClick={() => setBroadcastGroup(null)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={handleSendBroadcast}
+                disabled={!broadcastPrompt.trim()}
+              >
+                <Megaphone size={13} />
+                Broadcast Now
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Per-Session Settings Modal */}
+      {editingSession && (
+        <div className="modal-backdrop" onClick={() => setEditingSession(null)}>
+          <div className="modal" style={{ maxWidth: 520 }} onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <SlidersHorizontal size={15} />
+                <h3>Session Settings ({editingSession.runtime})</h3>
+              </div>
+              <button className="btn btn-ghost btn-icon" onClick={() => setEditingSession(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body">
+              <div className="field-row">
+                <div className="field">
+                  <label>Display Label</label>
+                  <input
+                    className="input"
+                    value={editLabel}
+                    onChange={(e) => setEditLabel(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Linked NATS Agent Slug (optional)</label>
+                  <input
+                    className="input"
+                    style={{ fontFamily: "var(--font-mono)" }}
+                    placeholder="e.g. antigravity, claude, gemini_2"
+                    value={editAgentId}
+                    onChange={(e) => setEditAgentId(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="field">
+                <label>Working Directory (cwd)</label>
+                <input
+                  className="input"
+                  style={{ fontFamily: "var(--font-mono)" }}
+                  value={editCwd}
+                  onChange={(e) => setEditCwd(e.target.value)}
+                />
+              </div>
+              <div className="field-row">
+                <div className="field">
+                  <label>Model Override (blank = session default)</label>
+                  <input
+                    className="input"
+                    placeholder={
+                      editingSession.runtime === "claude"
+                        ? "opus, sonnet, haiku..."
+                        : "flash_lite, flash, pro..."
+                    }
+                    value={editModel}
+                    onChange={(e) => setEditModel(e.target.value)}
+                  />
+                </div>
+                <div className="field">
+                  <label>Effort Level (blank = default)</label>
+                  <select
+                    className="select"
+                    value={editEffort}
+                    onChange={(e) => setEditEffort(e.target.value)}
+                  >
+                    <option value="">Default</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+              </div>
+              <div style={{ display: "flex", gap: 8, paddingTop: 4 }}>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => handleOpenNative("terminal")}
+                >
+                  <ExternalLink size={12} />
+                  Open in Terminal
+                </button>
+                {editingSession.runtime === "claude" && (
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => handleOpenNative("desktop")}
+                  >
+                    <ExternalLink size={12} />
+                    Open in Claude Desktop
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="modal-footer">
+              <button className="btn" onClick={() => setEditingSession(null)}>
+                Cancel
+              </button>
+              <button
+                className="btn btn-primary"
+                onClick={handleSaveSessionSettings}
+                disabled={editSaving}
+              >
+                {editSaving ? "Saving..." : "Save Settings"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

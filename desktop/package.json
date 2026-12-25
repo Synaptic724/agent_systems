@@ -1,0 +1,13 @@
+{
+  "name": "agent-command-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Native desktop app for AgentCommand (AgentWatch + MessageHub) backed by Python 3.14.11 + NATS + Postgres",
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "^35.0.0"
+  }
+}

@@ -1,0 +1,29 @@
+# Private runtime, secrets, rescue & worktrees (NEVER commit)
+.private/
+_claude_rescue/
+.worktrees/
+.git-primary/
+.env
+.env.*
+*.jwt
+*.pem
+*.key
+secrets/
+runtime-secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+
+# Node / Frontend UI
+node_modules/
+ui/dist/
+
+# OS / Editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
