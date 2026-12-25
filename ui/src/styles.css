@@ -3083,3 +3083,46 @@ textarea {
   color: var(--text-muted);
   line-height: 1.35;
 }
+
+/* MessageHub Mirrored Chat Styles */
+.hub-msg-card.hub-sender-user {
+  background: var(--bg-subtle);
+  border-left: 3px solid var(--border-strong);
+}
+
+.hub-msg-card.hub-sender-claude {
+  border-left: 3px solid var(--accent);
+}
+
+.hub-msg-card.hub-sender-agy {
+  border-left: 3px solid var(--agy-fg);
+}
+
+.hub-sender-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.hub-sender-input {
+  width: 78px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 0;
+}
+
+.hub-kind-select {
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: lowercase;
+}

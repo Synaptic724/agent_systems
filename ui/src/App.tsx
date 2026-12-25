@@ -617,6 +617,9 @@ export default function App() {
             <div style={{ display: view === "messagehub" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
               <MessageHub
                 refreshTick={refreshTick}
+                isActive={view === "messagehub"}
+                chatSettings={chatSettings}
+                onChatSettingsChange={handleChatSettingsChange}
                 focusDm={focusDm}
                 onFocusDmHandled={() => setFocusDm(null)}
                 onLiveEvent={handleHubLiveEvent}
