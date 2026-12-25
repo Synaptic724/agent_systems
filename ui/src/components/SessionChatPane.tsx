@@ -20,6 +20,7 @@ import {
   MoreHorizontal,
   Navigation,
   NotebookPen,
+  Pause,
   Pencil,
   Play,
   Quote,
@@ -93,6 +94,7 @@ interface Props {
   onCancelAllQueued: () => void;
   onStart: () => void;
   onStop: () => void;
+  onInterrupt: () => void;
   onMoveGroup: (groupId: string) => void;
   onRename: (nextLabel: string) => Promise<void>;
   onUnbind: () => void;
@@ -210,6 +212,7 @@ export function SessionChatPane({
   onCancelAllQueued,
   onStart,
   onStop,
+  onInterrupt,
   onMoveGroup,
   onRename,
   onUnbind,
@@ -503,7 +506,7 @@ export function SessionChatPane({
   const activeGrp = orderedGroups.find(
     (g) => g.group_id === (session.group_id || "default")
   );
-  const isStopped = session.desired_state === "stopped" && !isStreaming;
+  const isPaused = session.desired_state === "stopped";
 
   const providerLabel = ctx?.provider || (session.runtime === "claude" ? "Claude" : "Gemini");
   const modelLabel =
@@ -561,12 +564,12 @@ export function SessionChatPane({
               className={`badge pane-status-badge ${
                 isStreaming || session.busy
                   ? "badge-state-busy"
-                  : session.desired_state === "stopped"
+                  : isPaused
                   ? "badge-state-stopped"
                   : "badge-state-running"
               }`}
             >
-              {isStreaming || session.busy ? "working" : session.desired_state}
+              {isStreaming || session.busy ? "working" : isPaused ? "paused" : "running"}
             </span>
           </div>
           <div className="pane-sub">
@@ -665,23 +668,23 @@ export function SessionChatPane({
 
           <span className="pane-actions-sep" />
 
-          {isStopped ? (
+          {isPaused ? (
             <button
               className="btn hdr-btn hdr-btn-lifecycle btn-start"
               onClick={onStart}
-              title="Mark session active / ready"
+              title="Resume this paused session"
             >
               <Play size={15} />
-              <span className="hdr-lifecycle-text">Start</span>
+              <span className="hdr-lifecycle-text">Resume</span>
             </button>
           ) : (
             <button
-              className="btn hdr-btn hdr-btn-lifecycle btn-stop"
+              className="btn hdr-btn hdr-btn-lifecycle btn-pause"
               onClick={onStop}
-              title="Stop active turn & pause session"
+              title="Pause this session (benches it from broadcasts & sends until resumed)"
             >
-              <Square size={15} />
-              <span className="hdr-lifecycle-text">Stop</span>
+              <Pause size={15} />
+              <span className="hdr-lifecycle-text">Pause</span>
             </button>
           )}
 
@@ -1113,12 +1116,12 @@ export function SessionChatPane({
           </div>
         )}
 
-        {session.desired_state === "stopped" && (
+        {isPaused && (
           <div className="stopped-banner">
-            <span>This session is stopped. Click Start to resume sending turns.</span>
+            <span>This session is paused. Click Resume to send turns.</span>
             <button className="btn btn-sm btn-start" onClick={onStart}>
               <Play size={12} />
-              Start
+              Resume
             </button>
           </div>
         )}
@@ -1765,7 +1768,11 @@ export function SessionChatPane({
 
               {isStreaming && (
                 <>
-                  <button className="btn btn-sm btn-stop" onClick={onStop} title="Stop active turn">
+                  <button
+                    className="btn btn-sm btn-stop"
+                    onClick={onInterrupt}
+                    title="Stop current turn only (keeps chat active and ready)"
+                  >
                     <Square size={12} />
                     <span className="composer-chip-hide-split">Stop</span>
                   </button>

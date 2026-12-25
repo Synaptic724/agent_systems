@@ -785,8 +785,19 @@ async def api_start_session(session_id: str) -> dict[str, Any]:
     return {"ok": True, "session": updated, "busy": bridge.is_busy(session_id)}
 
 
+@app.post("/api/sessions/{session_id}/interrupt")
+async def api_interrupt_session(session_id: str) -> dict[str, Any]:
+    """Cancel ONLY the active turn subprocess while keeping the session running/ready."""
+    existing = await asyncio.to_thread(store.get_ui_session, session_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Session binding not found.")
+    stop_res = await bridge.stop_session(session_id)
+    return {"ok": True, "session": existing, "stop_result": stop_res, "busy": bridge.is_busy(session_id)}
+
+
 @app.post("/api/sessions/{session_id}/stop")
 async def api_stop_session(session_id: str) -> dict[str, Any]:
+    """Pause the session (cancels any active turn and blocks sends until resumed)."""
     stop_res = await bridge.stop_session(session_id)
     updated = await asyncio.to_thread(store.set_ui_session_state, session_id, "stopped")
     if updated is None:

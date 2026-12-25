@@ -1873,6 +1873,19 @@ textarea {
   color: #fff;
 }
 
+/* Pause session button (distinct from Stop Turn red) */
+.btn-pause {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.btn-pause:hover:not(:disabled) {
+  background: var(--amber-soft);
+  border-color: var(--amber);
+  color: var(--amber);
+}
+
 /* Chat Options Popover anchored above composer */
 .chat-options-anchor {
   position: relative;

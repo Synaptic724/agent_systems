@@ -611,6 +611,31 @@ export function AgentWatch({
     }
   };
 
+  const handleInterruptFor = async (sid: string) => {
+    stoppedManuallyRef.current[sid] = true;
+    abortsRef.current[sid]?.abort();
+    setTurnsBySession((prev) => {
+      const list = [...(prev[sid] || [])];
+      const last = list[list.length - 1];
+      if (last && last.role === "assistant" && last.streaming) {
+        list[list.length - 1] = {
+          ...last,
+          text: last.text ? `${last.text}\n\n_(interrupted)_` : "_(interrupted)_",
+          streaming: false,
+        };
+      }
+      return { ...prev, [sid]: list };
+    });
+    try {
+      await api.interruptSession(sid);
+      streamingRef.current[sid] = false;
+      setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+      await loadSidebar();
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const handleStopFor = async (sid: string) => {
     stoppedManuallyRef.current[sid] = true;
     abortsRef.current[sid]?.abort();
@@ -700,7 +725,7 @@ export function AgentWatch({
     const atts = attachmentsBySession[sid] || [];
     if (!text && atts.length === 0) return;
     if (meta.desired_state === "stopped") {
-      setSessionError(sid, "Session is stopped. Click Start first.");
+      setSessionError(sid, "Session is paused. Click Resume first.");
       return;
     }
     setDraftsBySession((prev) => ({ ...prev, [sid]: "" }));
@@ -719,7 +744,7 @@ export function AgentWatch({
     const text = macroText.trim();
     if (!meta || !text) return;
     if (meta.desired_state === "stopped") {
-      setSessionError(sid, "Session is stopped. Click Start first.");
+      setSessionError(sid, "Session is paused. Click Resume first.");
       return;
     }
     if (streamingRef.current[sid]) {
@@ -771,7 +796,7 @@ export function AgentWatch({
     if (!text && atts.length === 0) return;
     const sessionMeta = sessionsRef.current.find((s) => s.session_id === sid);
     if (sessionMeta?.desired_state === "stopped") {
-      setSessionError(sid, "Session is stopped. Click Start first.");
+      setSessionError(sid, "Session is paused. Click Resume first.");
       return;
     }
     if (!streamingRef.current[sid]) {
@@ -793,8 +818,7 @@ export function AgentWatch({
       return { ...prev, [sid]: list };
     });
     try {
-      await api.stopSession(sid);
-      await api.startSession(sid);
+      await api.interruptSession(sid);
       streamingRef.current[sid] = false;
       setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
       void runTurnForSession(sid, text, atts);
@@ -1260,6 +1284,7 @@ export function AgentWatch({
         onCancelAllQueued={() => cancelAllQueuedFor(sid)}
         onStart={() => void handleStartFor(sid)}
         onStop={() => void handleStopFor(sid)}
+        onInterrupt={() => void handleInterruptFor(sid)}
         onMoveGroup={(gid) => void handleMoveGroupFor(sid, gid)}
         onRename={(next) => handleRenameFor(sid, next)}
         onUnbind={() => void handleUnbindFor(sid)}
@@ -1525,7 +1550,7 @@ export function AgentWatch({
                                 className={`dot ${
                                   sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
                                 }`}
-                                title={sBusy ? "Running turn" : s.desired_state}
+                                title={sBusy ? "Running turn" : s.desired_state === "stopped" ? "Paused" : "Active"}
                               />
                             </div>
                           </div>

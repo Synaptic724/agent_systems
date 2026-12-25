@@ -298,6 +298,12 @@ export const api = {
       { method: "POST" }
     ),
 
+  interruptSession: (sessionId: string) =>
+    jsonFetch<{ ok: boolean; session: BoundSession; busy: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/interrupt`,
+      { method: "POST" }
+    ),
+
   stopSession: (sessionId: string) =>
     jsonFetch<{ ok: boolean; session: BoundSession }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/stop`,

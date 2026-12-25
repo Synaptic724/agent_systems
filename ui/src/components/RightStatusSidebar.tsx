@@ -146,7 +146,7 @@ export function RightStatusSidebar({
   };
 
   const handleStopTurn = async (sid: string) => {
-    await api.stopSession(sid).catch(() => {});
+    await api.interruptSession(sid).catch(() => {});
     onRefreshAll();
     void loadStatusData();
   };
