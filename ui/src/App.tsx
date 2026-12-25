@@ -2,16 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ChevronLeft,
   ChevronRight,
-  Columns2,
-  FolderPlus,
   MessageSquare,
   Monitor,
   Moon,
-  NotebookPen,
-  Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Settings,
   SlidersHorizontal,
   Sun,
@@ -34,7 +29,6 @@ import type {
 import { AgentWatch } from "./components/AgentWatch";
 import { MessageHub } from "./components/MessageHub";
 import { RightStatusSidebar } from "./components/RightStatusSidebar";
-import type { RightTab } from "./components/RightStatusSidebar";
 import { SettingsModal } from "./components/SettingsModal";
 
 declare global {
@@ -57,8 +51,8 @@ export interface RelayPayload {
 
 export interface MenuCommand {
   id: number;
-  type: "bind" | "new-group" | "toggle-split" | "search" | "focus-session";
-  sessionId?: string;
+  type: "focus-session";
+  sessionId: string;
 }
 
 export interface FocusDmPayload {
@@ -66,15 +60,10 @@ export interface FocusDmPayload {
   agentId: string;
 }
 
-const LEFT_META: Record<LeftRailItemId, { label: string; group: "windows" | "actions" }> = {
-  agentwatch: { label: "AgentWatch", group: "windows" },
-  messagehub: { label: "MessageHub", group: "windows" },
-  bind: { label: "Bind Session", group: "actions" },
-  "new-group": { label: "New Group", group: "actions" },
-  split: { label: "Split View", group: "actions" },
-  notes: { label: "Group Notes", group: "actions" },
-  search: { label: "Search Chat", group: "actions" },
-  refresh: { label: "Refresh All", group: "actions" },
+const LEFT_META: Record<LeftRailItemId, { label: string }> = {
+  agentwatch: { label: "AgentWatch" },
+  messagehub: { label: "MessageHub" },
+  refresh: { label: "Refresh All" },
 };
 
 function getInitialView(): AppView {
@@ -131,7 +120,6 @@ export default function App() {
   const [rightSidebarOpen, setRightSidebarOpen] = useState<boolean>(() =>
     getInitialBool("agentcommand.right_sidebar_open", true)
   );
-  const [rightTab, setRightTab] = useState<RightTab>("status");
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   // Left rail customize & drag-and-drop state
@@ -146,7 +134,6 @@ export default function App() {
   const [pendingRelay, setPendingRelay] = useState<RelayPayload | null>(null);
   const [menuCmd, setMenuCmd] = useState<MenuCommand | null>(null);
   const [focusDm, setFocusDm] = useState<FocusDmPayload | null>(null);
-  const [activeGroupId, setActiveGroupId] = useState<string>("default");
 
   const isDesktop = Boolean(window.agentCommandDesktop?.isDesktop);
 
@@ -190,7 +177,7 @@ export default function App() {
     return () => document.removeEventListener("mousedown", onDown);
   }, [showLeftCustomize]);
 
-  // Hydrate theme, chat_settings, and rail_config from Postgres agent_command.preferences
+  // Hydrate theme, chat_settings, and rail_config from Postgres
   useEffect(() => {
     api
       .getPreferences()
@@ -241,8 +228,7 @@ export default function App() {
 
   const cycleTheme = () => {
     const order: ThemeMode[] = ["system", "dark", "light"];
-    const next = order[(order.indexOf(themeMode) + 1) % order.length];
-    handleThemeChange(next);
+    handleThemeChange(order[(order.indexOf(themeMode) + 1) % order.length]);
   };
 
   const handleChatSettingsChange = useCallback((patch: Partial<ChatSettings>) => {
@@ -299,20 +285,13 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [handleSwitchView]);
 
-  const dispatchAgentWatchCmd = useCallback(
-    (type: MenuCommand["type"], sessionId?: string) => {
-      if (view !== "agentwatch") {
-        handleSwitchView("agentwatch");
-      }
-      setMenuCmd({ id: Date.now(), type, sessionId });
+  const handleJumpToSession = useCallback(
+    (sessionId: string) => {
+      if (view !== "agentwatch") handleSwitchView("agentwatch");
+      setMenuCmd({ id: Date.now(), type: "focus-session", sessionId });
     },
     [view, handleSwitchView]
   );
-
-  const handleOpenScratchpad = useCallback(() => {
-    setRightTab("notes");
-    setRightSidebarOpen(true);
-  }, []);
 
   const handleHubLiveEvent = useCallback(() => {
     setView((current) => {
@@ -346,7 +325,7 @@ export default function App() {
 
   const activeTurnCount = health?.active_turns?.length || 0;
 
-  // Ordered + visible Left Rail items
+  // Ordered + visible outer Left Rail items (app & window management ONLY)
   const leftHiddenSet = new Set(railConfig.leftHidden);
   const leftOrderedAll: LeftRailItemId[] = [
     ...railConfig.leftOrder.filter((id) => ALL_LEFT_RAIL_ITEMS.includes(id)),
@@ -375,22 +354,12 @@ export default function App() {
   const renderLeftIcon = (id: LeftRailItemId, size = 15) => {
     if (id === "agentwatch") return <Terminal size={size} />;
     if (id === "messagehub") return <MessageSquare size={size} />;
-    if (id === "bind") return <Plus size={size} />;
-    if (id === "new-group") return <FolderPlus size={size} />;
-    if (id === "split") return <Columns2 size={size} />;
-    if (id === "notes") return <NotebookPen size={size} />;
-    if (id === "search") return <Search size={size} />;
     return <RefreshCw size={size} />;
   };
 
   const handleLeftAction = (id: LeftRailItemId) => {
     if (id === "agentwatch") handleSwitchView("agentwatch");
     else if (id === "messagehub") handleSwitchView("messagehub");
-    else if (id === "bind") dispatchAgentWatchCmd("bind");
-    else if (id === "new-group") dispatchAgentWatchCmd("new-group");
-    else if (id === "split") dispatchAgentWatchCmd("toggle-split");
-    else if (id === "notes") handleOpenScratchpad();
-    else if (id === "search") dispatchAgentWatchCmd("search");
     else if (id === "refresh") triggerRefresh();
   };
 
@@ -405,7 +374,7 @@ export default function App() {
         onClick={(e) => e.stopPropagation()}
       >
         <div className="chat-options-header">
-          <span>Customize Left Bar</span>
+          <span>Customize App Rail</span>
           <button
             className="btn btn-sm btn-ghost"
             style={{ padding: "2px 6px", fontSize: 11 }}
@@ -415,13 +384,12 @@ export default function App() {
                 leftHidden: [...DEFAULT_RAIL_CONFIG.leftHidden],
               })
             }
-            title="Reset left bar to defaults"
           >
             <RotateCcw size={11} />
             Reset
           </button>
         </div>
-        <div className="rail-customize-hint">Check icons to show · drag items to reorder</div>
+        <div className="rail-customize-hint">Check windows to show · drag icons to reorder</div>
         {leftOrderedAll.map((id) => (
           <label className="rail-customize-row" key={id}>
             <input
@@ -437,28 +405,26 @@ export default function App() {
 
   return (
     <div className={`app-shell ${isDesktop ? "is-desktop" : ""}`}>
-      {/* Full-height 3-Column Shell — Zero HTML top bar! */}
       <div className="shell-body">
-        {/* LEFT BAR: Expanded Drawer OR Collapsed 46px Slim Icon Rail */}
+        {/* OUTER LEFT BAR: Pure App & Window Navigation */}
         {leftNavOpen ? (
-          <nav className="left-nav-drawer" aria-label="Primary navigation">
+          <nav className="left-nav-drawer" aria-label="App windows navigation">
             <div className="left-nav-header">
               <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
                 <span className="brand-mark-sm">AC</span>
                 <span className="left-nav-brand">AgentCommand</span>
               </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                <button
-                  className="btn btn-ghost btn-icon"
-                  onClick={() => setLeftNavOpen(false)}
-                  title="Collapse to slim icon rail (Ctrl+B)"
-                >
-                  <ChevronLeft size={14} />
-                </button>
-              </div>
+              <button
+                className="btn btn-ghost btn-icon"
+                onClick={() => setLeftNavOpen(false)}
+                title="Collapse to slim icon rail (Ctrl+B)"
+              >
+                <ChevronLeft size={14} />
+              </button>
             </div>
 
             <div className="left-nav-section" style={{ flex: 1, overflowY: "auto" }}>
+              <div className="left-nav-label">Windows</div>
               {leftVisible.map((id) => {
                 const isDrop = leftDropItem === id && leftDragItem !== id;
                 const active = isLeftItemActive(id);
@@ -508,7 +474,7 @@ export default function App() {
               })}
             </div>
 
-            {/* Bottom-Left: Customize + Quick Theme + Settings */}
+            {/* Bottom-Left: Theme + Settings + Customize */}
             <div className="left-nav-footer" ref={leftCustomizeRef}>
               {renderLeftCustomizePopover()}
               <div className="left-nav-theme-row" role="group" aria-label="Theme">
@@ -548,7 +514,7 @@ export default function App() {
                 <button
                   className={`btn btn-ghost btn-icon ${showLeftCustomize ? "active" : ""}`}
                   onClick={() => setShowLeftCustomize((v) => !v)}
-                  title="Add or remove icons on left bar"
+                  title="Customize left rail icons"
                 >
                   <SlidersHorizontal size={14} />
                 </button>
@@ -556,11 +522,11 @@ export default function App() {
             </div>
           </nav>
         ) : (
-          <nav className="rail-collapsed rail-left" aria-label="Primary navigation (collapsed)">
+          <nav className="rail-collapsed rail-left" aria-label="App windows rail (collapsed)">
             <button
               className="rail-icon-btn"
               onClick={() => setLeftNavOpen(true)}
-              title="Expand Left Bar (Ctrl+B)"
+              title="Expand App Bar (Ctrl+B)"
             >
               <ChevronRight size={15} />
             </button>
@@ -619,14 +585,14 @@ export default function App() {
               <button
                 className={`rail-icon-btn ${showLeftCustomize ? "active" : ""}`}
                 onClick={() => setShowLeftCustomize((v) => !v)}
-                title="Add or remove icons on left bar"
+                title="Customize left rail icons"
               >
                 <SlidersHorizontal size={14} />
               </button>
               <button
                 className="rail-icon-btn"
                 onClick={cycleTheme}
-                title={`Theme: ${themeMode} (click to cycle System / Dark / Light)`}
+                title={`Theme: ${themeMode} (click to cycle)`}
               >
                 {themeMode === "dark" ? (
                   <Moon size={14} />
@@ -659,8 +625,6 @@ export default function App() {
                 onRelayHandled={() => setPendingRelay(null)}
                 menuCommand={menuCmd}
                 onMenuCommandHandled={() => setMenuCmd(null)}
-                onActiveGroupChange={setActiveGroupId}
-                onOpenGroupNotes={handleOpenScratchpad}
               />
             </div>
             <div style={{ display: view === "messagehub" ? "flex" : "none", flex: 1, minHeight: 0 }}>
@@ -675,12 +639,10 @@ export default function App() {
           </div>
         </div>
 
-        {/* RIGHT BAR: Symmetric Expanded Status/Notes Panel OR Collapsed 46px Slim Icon Rail */}
+        {/* OUTER RIGHT BAR: 100% Pure App-Wide Live Status */}
         <RightStatusSidebar
           open={rightSidebarOpen}
           onToggleOpen={() => setRightSidebarOpen((v) => !v)}
-          tab={rightTab}
-          onTabChange={setRightTab}
           railConfig={railConfig}
           onRailConfigChange={handleRailConfigChange}
           onResetRightRail={() =>
@@ -690,10 +652,9 @@ export default function App() {
             })
           }
           health={health}
-          activeGroupId={activeGroupId}
           refreshTick={refreshTick}
           onJumpToDm={handleJumpToDm}
-          onJumpToSession={(sid) => dispatchAgentWatchCmd("focus-session", sid)}
+          onJumpToSession={handleJumpToSession}
           onRefreshAll={triggerRefresh}
         />
       </div>

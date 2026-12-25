@@ -5,6 +5,7 @@ import {
   Bell,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Columns2,
   Copy,
@@ -32,6 +33,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { requestNotificationPermission, sendDesktopNotification } from "../notify";
+import { GroupScratchpad } from "./GroupScratchpad";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type { MenuCommand, RelayPayload } from "../App";
@@ -114,9 +116,9 @@ interface Props {
   onRelayHandled?: () => void;
   menuCommand?: MenuCommand | null;
   onMenuCommandHandled?: () => void;
-  onActiveGroupChange?: (groupId: string) => void;
-  onOpenGroupNotes?: () => void;
 }
+
+type SessionSortMode = "recent" | "alpha" | "runtime";
 
 export function AgentWatch({
   refreshTick,
@@ -126,8 +128,6 @@ export function AgentWatch({
   onRelayHandled,
   menuCommand,
   onMenuCommandHandled,
-  onActiveGroupChange,
-  onOpenGroupNotes,
 }: Props) {
   const [groups, setGroups] = useState<UiGroup[]>([]);
   const [sessions, setSessions] = useState<BoundSession[]>([]);
@@ -180,9 +180,39 @@ export function AgentWatch({
   const chatSettingsRef = useRef<ChatSettings>(chatSettings);
   const sessionsRef = useRef<BoundSession[]>(sessions);
 
-  // Split View (2-Up), In-Chat Search, Pinned Messages, Drag-and-Drop
+  // Inner left panel (collapsible + sortable), Split View (2-Up), Inner Group Notes, Search, Pins, Drag-and-Drop
+  const [innerSidebarOpen, setInnerSidebarOpen] = useState<boolean>(() => {
+    const raw = window.localStorage.getItem("agentcommand.aw_sidebar_open");
+    return raw === "false" ? false : true;
+  });
+  const [sessionSort, setSessionSort] = useState<SessionSortMode>(() => {
+    const raw = window.localStorage.getItem("agentcommand.aw_session_sort");
+    return raw === "alpha" || raw === "runtime" ? raw : "recent";
+  });
+  const [groupOrderIds, setGroupOrderIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem("agentcommand.aw_group_order");
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [draggingGroupId, setDraggingGroupId] = useState<string>("");
+  const [notesGroupId, setNotesGroupId] = useState<string>("");
   const [splitSessionId, setSplitSessionId] = useState<string>("");
   const [showSearch, setShowSearch] = useState(false);
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.aw_sidebar_open", String(innerSidebarOpen));
+  }, [innerSidebarOpen]);
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.aw_session_sort", sessionSort);
+  }, [sessionSort]);
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.aw_group_order", JSON.stringify(groupOrderIds));
+  }, [groupOrderIds]);
   const [searchQuery, setSearchQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [pinsBySession, setPinsBySession] = useState<Record<string, PinnedMessage[]>>({});
@@ -320,10 +350,42 @@ export function AgentWatch({
     [sessions, splitSessionId, selectedId]
   );
 
-  useEffect(() => {
-    const gid = selectedSession?.group_id || "default";
-    onActiveGroupChange?.(gid);
-  }, [selectedSession, onActiveGroupChange]);
+  const orderedGroups = useMemo(() => {
+    if (groupOrderIds.length === 0) return groups;
+    const rank = new Map(groupOrderIds.map((id, idx) => [id, idx]));
+    return [...groups].sort((a, b) => {
+      const ra = rank.has(a.group_id) ? rank.get(a.group_id)! : 9999;
+      const rb = rank.has(b.group_id) ? rank.get(b.group_id)! : 9999;
+      return ra - rb;
+    });
+  }, [groups, groupOrderIds]);
+
+  const sortSessionList = useCallback(
+    (list: BoundSession[]) => {
+      const copy = [...list];
+      if (sessionSort === "alpha") {
+        copy.sort((a, b) =>
+          (a.label || a.discovered_title || a.session_id).localeCompare(
+            b.label || b.discovered_title || b.session_id
+          )
+        );
+      } else if (sessionSort === "runtime") {
+        copy.sort((a, b) => {
+          if (a.runtime !== b.runtime) return a.runtime.localeCompare(b.runtime);
+          return (a.label || a.session_id).localeCompare(b.label || b.session_id);
+        });
+      } else {
+        copy.sort((a, b) => String(b.modified_at || "").localeCompare(String(a.modified_at || "")));
+      }
+      return copy;
+    },
+    [sessionSort]
+  );
+
+  const notesGroup = useMemo(
+    () => (notesGroupId ? groups.find((g) => g.group_id === notesGroupId) || null : null),
+    [groups, notesGroupId]
+  );
 
   const loadPins = useCallback(async (sid: string) => {
     if (!sid) return;
@@ -842,29 +904,16 @@ export function AgentWatch({
     }
   }, [pendingRelay, onRelayHandled, runTurnForSession]);
 
-  // Handle top menu bar commands (File -> Bind / New Group, View -> Search / Split / Focus Session)
+  // Handle jump-to-session commands from Right Status Sidebar
   const lastMenuCmdIdRef = useRef<number>(0);
   useEffect(() => {
     if (!menuCommand || menuCommand.id === lastMenuCmdIdRef.current) return;
     lastMenuCmdIdRef.current = menuCommand.id;
     onMenuCommandHandled?.();
-    if (menuCommand.type === "bind") {
-      void openBindModal();
-    } else if (menuCommand.type === "new-group") {
-      setShowGroupModal(true);
-    } else if (menuCommand.type === "search") {
-      setShowSearch(true);
-      window.setTimeout(() => searchInputRef.current?.focus(), 30);
-    } else if (menuCommand.type === "focus-session" && menuCommand.sessionId) {
+    if (menuCommand.type === "focus-session" && menuCommand.sessionId) {
       setSelectedId(menuCommand.sessionId);
-    } else if (menuCommand.type === "toggle-split") {
-      setSplitSessionId((prev) => {
-        if (prev) return "";
-        const other = sessionsRef.current.find((s) => s.session_id !== selectedId);
-        return other ? other.session_id : "";
-      });
     }
-  }, [menuCommand, onMenuCommandHandled, selectedId]);
+  }, [menuCommand, onMenuCommandHandled]);
 
   // Broadcast one prompt to every running session in a group simultaneously
   const handleSendBroadcast = () => {
@@ -1068,6 +1117,22 @@ export function AgentWatch({
   };
 
   const handleDropOnGroup = async (targetGroupId: string) => {
+    if (draggingGroupId) {
+      const fromId = draggingGroupId;
+      setDraggingGroupId("");
+      setDropGroupId("");
+      if (fromId === targetGroupId) return;
+      const base = orderedGroups.map((g) => g.group_id);
+      const fromIdx = base.indexOf(fromId);
+      const toIdx = base.indexOf(targetGroupId);
+      if (fromIdx >= 0 && toIdx >= 0) {
+        base.splice(fromIdx, 1);
+        base.splice(toIdx, 0, fromId);
+        setGroupOrderIds(base);
+      }
+      return;
+    }
+
     const sid = draggingSessionId;
     setDraggingSessionId("");
     setDropGroupId("");
@@ -1172,198 +1237,311 @@ export function AgentWatch({
 
   return (
     <div className="workspace">
-      {/* Left Sidebar: Groups & Bound Sessions */}
-      <aside className="sidebar">
-        <div className="sidebar-header">
-          <span className="sidebar-title">Session Groups</span>
-          <div style={{ display: "flex", gap: 4 }}>
-            <button
-              className="btn btn-sm btn-ghost"
-              onClick={() => setShowGroupModal(true)}
-              title="New Group"
-            >
-              <FolderPlus size={14} />
-            </button>
-            <button className="btn btn-sm btn-primary" onClick={openBindModal}>
-              <Plus size={13} />
-              Bind
-            </button>
-          </div>
-        </div>
-
-        <div className="sidebar-body">
-          {groups.map((g) => {
-            const members = sessions.filter((s) => s.group_id === g.group_id);
-            const isCollapsed = Boolean(collapsed[g.group_id]);
-            const isDropTarget = dropGroupId === g.group_id;
-            return (
-              <div
-                className={`group-section ${isDropTarget ? "drop-target" : ""}`}
-                key={g.group_id}
-                onDragOver={(e) => {
-                  if (!draggingSessionId) return;
-                  e.preventDefault();
-                  setDropGroupId(g.group_id);
-                }}
-                onDragLeave={() => {
-                  if (dropGroupId === g.group_id) setDropGroupId("");
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  void handleDropOnGroup(g.group_id);
-                }}
+      {/* Inner Left Sidebar: Collapsible & Sortable Session Groups */}
+      {innerSidebarOpen ? (
+        <aside className="sidebar">
+          <div className="sidebar-header">
+            <span className="sidebar-title">Session Groups</span>
+            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+              <button
+                className="btn btn-sm btn-ghost btn-icon"
+                onClick={() => setShowGroupModal(true)}
+                title="New Group"
               >
-                <div
-                  className="group-header"
-                  onClick={() =>
-                    setCollapsed((prev) => ({ ...prev, [g.group_id]: !prev[g.group_id] }))
-                  }
-                >
-                  <div className="group-header-left">
-                    {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                    <span className="group-color" style={{ background: g.color }} />
-                    <span>{g.name}</span>
-                    <span className="group-count">{members.length}</span>
-                  </div>
-                  <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
-                    {members.length >= 2 && (
-                      <button
-                        className="btn btn-ghost btn-icon"
-                        title={`Open first 2 sessions in ${g.name} side-by-side`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSplitGroup(g.group_id);
-                        }}
-                      >
-                        <Columns2 size={12} />
-                      </button>
-                    )}
-                    {members.length > 0 && (
-                      <button
-                        className="btn btn-ghost btn-icon"
-                        title={`Broadcast prompt to all ${members.length} session(s) in ${g.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setBroadcastGroup(g);
-                          setBroadcastPrompt("");
-                        }}
-                      >
-                        <Megaphone size={12} />
-                      </button>
-                    )}
-                    {g.group_id !== "default" && (
-                      <button
-                        className="btn btn-ghost btn-icon"
-                        title="Delete group"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteGroup(g.group_id);
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                </div>
+                <FolderPlus size={14} />
+              </button>
+              <button className="btn btn-sm btn-primary" onClick={openBindModal}>
+                <Plus size={13} />
+                Bind
+              </button>
+              <button
+                className="btn btn-sm btn-ghost btn-icon"
+                onClick={() => setInnerSidebarOpen(false)}
+                title="Collapse session list"
+              >
+                <ChevronLeft size={14} />
+              </button>
+            </div>
+          </div>
 
-                {!isCollapsed &&
-                  members.map((s) => {
-                    const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
-                    const qLen = (queuesBySession[s.session_id] || []).length;
-                    const isInSplit = splitSessionId === s.session_id;
-                    return (
-                      <div
-                        key={s.session_id}
-                        draggable
-                        onDragStart={() => setDraggingSessionId(s.session_id)}
-                        onDragEnd={() => {
-                          setDraggingSessionId("");
-                          setDropGroupId("");
+          <div className="inner-sort-bar">
+            <span className="inner-sort-label">Sort</span>
+            <div className="inner-sort-pills">
+              {(
+                [
+                  ["recent", "Recent"],
+                  ["alpha", "A–Z"],
+                  ["runtime", "Runtime"],
+                ] as Array<[SessionSortMode, string]>
+              ).map(([mode, lbl]) => (
+                <button
+                  key={mode}
+                  className={`inner-sort-pill ${sessionSort === mode ? "active" : ""}`}
+                  onClick={() => setSessionSort(mode)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="sidebar-body">
+            {orderedGroups.map((g) => {
+              const members = sortSessionList(sessions.filter((s) => s.group_id === g.group_id));
+              const isCollapsed = Boolean(collapsed[g.group_id]);
+              const isDropTarget = dropGroupId === g.group_id;
+              return (
+                <div
+                  className={`group-section ${isDropTarget ? "drop-target" : ""}`}
+                  key={g.group_id}
+                  onDragOver={(e) => {
+                    if (!draggingSessionId && !draggingGroupId) return;
+                    e.preventDefault();
+                    setDropGroupId(g.group_id);
+                  }}
+                  onDragLeave={() => {
+                    if (dropGroupId === g.group_id) setDropGroupId("");
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    void handleDropOnGroup(g.group_id);
+                  }}
+                >
+                  <div
+                    className="group-header"
+                    draggable
+                    onDragStart={() => setDraggingGroupId(g.group_id)}
+                    onDragEnd={() => {
+                      setDraggingGroupId("");
+                      setDropGroupId("");
+                    }}
+                    title="Click to fold · drag to reorder groups"
+                    onClick={() =>
+                      setCollapsed((prev) => ({ ...prev, [g.group_id]: !prev[g.group_id] }))
+                    }
+                  >
+                    <div className="group-header-left">
+                      {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                      <span className="group-color" style={{ background: g.color }} />
+                      <span>{g.name}</span>
+                      <span className="group-count">{members.length}</span>
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                      <button
+                        className={`btn btn-ghost btn-icon ${notesGroupId === g.group_id ? "active" : ""}`}
+                        title={`Open Group Notes for ${g.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setNotesGroupId((cur) => (cur === g.group_id ? "" : g.group_id));
                         }}
-                        className={`session-item ${s.session_id === selectedId ? "selected" : ""}`}
-                        onClick={() => setSelectedId(s.session_id)}
                       >
-                        <div className="session-item-top">
-                          <span className="session-name">
-                            {s.label || s.discovered_title || s.session_id.slice(0, 12)}
-                          </span>
-                          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                            {s.session_id !== selectedId && (
-                              <button
-                                className="btn btn-ghost btn-icon session-split-btn"
-                                style={{ padding: 2 }}
-                                title={isInSplit ? "Close split pane" : "Open side-by-side in Split View"}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSplitSessionId(isInSplit ? "" : s.session_id);
-                                }}
-                              >
-                                <Columns2 size={11} />
-                              </button>
-                            )}
-                            <span
-                              className={`dot ${
-                                sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
-                              }`}
-                              title={sBusy ? "Running turn" : s.desired_state}
-                            />
+                        <NotebookPen size={12} />
+                      </button>
+                      {members.length >= 2 && (
+                        <button
+                          className="btn btn-ghost btn-icon"
+                          title={`Open first 2 sessions in ${g.name} side-by-side`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSplitGroup(g.group_id);
+                          }}
+                        >
+                          <Columns2 size={12} />
+                        </button>
+                      )}
+                      {members.length > 0 && (
+                        <button
+                          className="btn btn-ghost btn-icon"
+                          title={`Broadcast prompt to all ${members.length} session(s) in ${g.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBroadcastGroup(g);
+                            setBroadcastPrompt("");
+                          }}
+                        >
+                          <Megaphone size={12} />
+                        </button>
+                      )}
+                      {g.group_id !== "default" && (
+                        <button
+                          className="btn btn-ghost btn-icon"
+                          title="Delete group"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeleteGroup(g.group_id);
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {!isCollapsed &&
+                    members.map((s) => {
+                      const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
+                      const qLen = (queuesBySession[s.session_id] || []).length;
+                      const isInSplit = splitSessionId === s.session_id;
+                      return (
+                        <div
+                          key={s.session_id}
+                          draggable
+                          onDragStart={(e) => {
+                            e.stopPropagation();
+                            setDraggingSessionId(s.session_id);
+                          }}
+                          onDragEnd={() => {
+                            setDraggingSessionId("");
+                            setDropGroupId("");
+                          }}
+                          className={`session-item ${s.session_id === selectedId ? "selected" : ""}`}
+                          onClick={() => setSelectedId(s.session_id)}
+                        >
+                          <div className="session-item-top">
+                            <span className="session-name">
+                              {s.label || s.discovered_title || s.session_id.slice(0, 12)}
+                            </span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                              {s.session_id !== selectedId && (
+                                <button
+                                  className="btn btn-ghost btn-icon session-split-btn"
+                                  style={{ padding: 2 }}
+                                  title={isInSplit ? "Close split pane" : "Open side-by-side in Split View"}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSplitSessionId(isInSplit ? "" : s.session_id);
+                                  }}
+                                >
+                                  <Columns2 size={11} />
+                                </button>
+                              )}
+                              <span
+                                className={`dot ${
+                                  sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
+                                }`}
+                                title={sBusy ? "Running turn" : s.desired_state}
+                              />
+                            </div>
+                          </div>
+                          <div className="session-meta">
+                            <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>
+                            <span>{s.session_id.slice(0, 8)}</span>
+                            {isInSplit && <span className="badge badge-room">split</span>}
+                            {qLen > 0 && <span className="badge badge-state-busy">+{qLen} q</span>}
                           </div>
                         </div>
-                        <div className="session-meta">
-                          <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>
-                          <span>{s.session_id.slice(0, 8)}</span>
-                          {isInSplit && <span className="badge badge-room">split</span>}
-                          {qLen > 0 && <span className="badge badge-state-busy">+{qLen} q</span>}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            );
-          })}
-
-          {ungrouped.length > 0 && (
-            <div className="group-section">
-              <div className="group-header">
-                <div className="group-header-left">
-                  <span>Ungrouped</span>
-                  <span className="group-count">{ungrouped.length}</span>
+                      );
+                    })}
                 </div>
-              </div>
-              {ungrouped.map((s) => {
-                const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
-                return (
-                  <div
-                    key={s.session_id}
-                    className={`session-item ${s.session_id === selectedId ? "selected" : ""}`}
-                    onClick={() => setSelectedId(s.session_id)}
-                  >
-                    <div className="session-item-top">
-                      <span className="session-name">{s.label || s.session_id.slice(0, 12)}</span>
-                      <span
-                        className={`dot ${
-                          sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
-                        }`}
-                      />
-                    </div>
-                    <div className="session-meta">
-                      <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>
-                      <span>{s.session_id.slice(0, 8)}</span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+              );
+            })}
 
-          {sessions.length === 0 && (
-            <div style={{ padding: "18px 10px", fontSize: 12.5, color: "var(--text-muted)" }}>
-              No sessions bound yet. Click <strong>Bind</strong> to pick a local Claude/Agy session
-              or paste a known session ID.
-            </div>
-          )}
-        </div>
-      </aside>
+            {ungrouped.length > 0 && (
+              <div className="group-section">
+                <div className="group-header">
+                  <div className="group-header-left">
+                    <span>Ungrouped</span>
+                    <span className="group-count">{ungrouped.length}</span>
+                  </div>
+                </div>
+                {sortSessionList(ungrouped).map((s) => {
+                  const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
+                  return (
+                    <div
+                      key={s.session_id}
+                      draggable
+                      onDragStart={() => setDraggingSessionId(s.session_id)}
+                      onDragEnd={() => {
+                        setDraggingSessionId("");
+                        setDropGroupId("");
+                      }}
+                      className={`session-item ${s.session_id === selectedId ? "selected" : ""}`}
+                      onClick={() => setSelectedId(s.session_id)}
+                    >
+                      <div className="session-item-top">
+                        <span className="session-name">{s.label || s.session_id.slice(0, 12)}</span>
+                        <span
+                          className={`dot ${
+                            sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
+                          }`}
+                        />
+                      </div>
+                      <div className="session-meta">
+                        <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>
+                        <span>{s.session_id.slice(0, 8)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {sessions.length === 0 && (
+              <div style={{ padding: "18px 10px", fontSize: 12.5, color: "var(--text-muted)" }}>
+                No sessions bound yet. Click <strong>Bind</strong> to pick a local Claude/Agy session
+                or paste a known session ID.
+              </div>
+            )}
+          </div>
+        </aside>
+      ) : (
+        <aside className="inner-rail-collapsed" aria-label="Session groups (collapsed)">
+          <button
+            className="rail-icon-btn"
+            onClick={() => setInnerSidebarOpen(true)}
+            title="Expand Session Groups"
+          >
+            <ChevronRight size={15} />
+          </button>
+          <button className="rail-icon-btn" onClick={openBindModal} title="Bind Session">
+            <Plus size={15} />
+          </button>
+          <button
+            className="rail-icon-btn"
+            onClick={() => setShowGroupModal(true)}
+            title="New Group"
+          >
+            <FolderPlus size={14} />
+          </button>
+          <button
+            className={`rail-icon-btn ${notesGroupId ? "active" : ""}`}
+            onClick={() =>
+              setNotesGroupId((cur) =>
+                cur ? "" : selectedSession?.group_id || orderedGroups[0]?.group_id || "default"
+              )
+            }
+            title="Toggle Group Notes"
+          >
+            <NotebookPen size={14} />
+          </button>
+
+          <div className="rail-sep" />
+
+          <div className="rail-icons-stack">
+            {sortSessionList(sessions).map((s) => {
+              const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
+              const initial = (s.label || s.discovered_title || s.runtime).trim()[0]?.toUpperCase() || "S";
+              return (
+                <button
+                  key={s.session_id}
+                  className={`rail-icon-btn inner-session-chip rt-${s.runtime} ${
+                    s.session_id === selectedId ? "active" : ""
+                  }`}
+                  onClick={() => setSelectedId(s.session_id)}
+                  title={`${s.label || s.session_id} (${s.runtime})`}
+                >
+                  <span style={{ fontWeight: 700, fontSize: 12 }}>{initial}</span>
+                  <span
+                    className={`rail-mini-dot ${
+                      sBusy ? "warn" : s.desired_state === "stopped" ? "err" : "ok"
+                    }`}
+                  />
+                </button>
+              );
+            })}
+          </div>
+        </aside>
+      )}
 
       {/* Main Chat Pane(s) + Optional Split View + Optional Group Scratchpad */}
       <div className="workspace-panes">
@@ -1411,14 +1589,14 @@ export function AgentWatch({
                 </div>
               </div>
 
-              <div className="pane-actions">
+              <div className="pane-actions pane-actions-lg">
                 <select
-                  className="select"
+                  className="select hdr-select"
                   value={selectedSession.group_id || "default"}
                   onChange={(e) => handleMoveGroup(e.target.value)}
                   title="Assign to group"
                 >
-                  {groups.map((g) => (
+                  {orderedGroups.map((g) => (
                     <option key={g.group_id} value={g.group_id}>
                       Group: {g.name}
                     </option>
@@ -1426,18 +1604,7 @@ export function AgentWatch({
                 </select>
 
                 <button
-                  className={`btn btn-sm ${showSearch ? "btn-primary" : ""}`}
-                  onClick={() => {
-                    setShowSearch((v) => !v);
-                    if (!showSearch) window.setTimeout(() => searchInputRef.current?.focus(), 30);
-                    else setSearchQuery("");
-                  }}
-                  title="Search inside this chat (Ctrl+F)"
-                >
-                  <Search size={13} />
-                </button>
-                <button
-                  className={`btn btn-sm ${splitSession ? "btn-primary" : ""}`}
+                  className={`btn hdr-btn ${splitSession ? "btn-primary" : ""}`}
                   onClick={() => {
                     if (splitSession) {
                       setSplitSessionId("");
@@ -1449,24 +1616,40 @@ export function AgentWatch({
                   disabled={sessions.length < 2}
                   title="Toggle 2-up Side-by-Side Split View"
                 >
-                  <Columns2 size={13} />
+                  <Columns2 size={15} />
+                  <span>Split</span>
                 </button>
                 <button
-                  className="btn btn-sm"
-                  onClick={() => onOpenGroupNotes?.()}
-                  title="Open shared Group Notes in the right sidebar"
+                  className={`btn hdr-btn ${notesGroupId ? "btn-primary" : ""}`}
+                  onClick={() => {
+                    const targetGid = selectedSession.group_id || "default";
+                    setNotesGroupId((cur) => (cur === targetGid ? "" : targetGid));
+                  }}
+                  title="Toggle Group Notes scratchpad inside AgentWatch"
                 >
-                  <NotebookPen size={13} />
+                  <NotebookPen size={15} />
+                  <span>Notes</span>
                 </button>
                 <button
-                  className="btn btn-sm"
+                  className={`btn hdr-btn hdr-btn-icon ${showSearch ? "btn-primary" : ""}`}
+                  onClick={() => {
+                    setShowSearch((v) => !v);
+                    if (!showSearch) window.setTimeout(() => searchInputRef.current?.focus(), 30);
+                    else setSearchQuery("");
+                  }}
+                  title="Search inside this chat (Ctrl+F)"
+                >
+                  <Search size={15} />
+                </button>
+                <button
+                  className="btn hdr-btn hdr-btn-icon"
                   onClick={() => openSessionSettings(selectedSession)}
                   title="Edit label, cwd, linked NATS agent, model & effort"
                 >
-                  <SlidersHorizontal size={13} />
+                  <SlidersHorizontal size={15} />
                 </button>
                 <button
-                  className="btn btn-sm"
+                  className="btn hdr-btn hdr-btn-icon"
                   onClick={() =>
                     handleOpenNative(selectedSession.runtime === "claude" ? "desktop" : "terminal")
                   }
@@ -1482,40 +1665,43 @@ export function AgentWatch({
                     }
                   }}
                 >
-                  <ExternalLink size={13} />
+                  <ExternalLink size={15} />
                 </button>
+
+                <span className="pane-actions-sep" />
+
                 <button
-                  className="btn btn-sm btn-start"
+                  className="btn hdr-btn hdr-btn-lifecycle btn-start"
                   onClick={handleStart}
                   disabled={selectedSession.desired_state === "running" && !isStreaming}
                   title="Mark session active / ready"
                 >
-                  <Play size={13} />
-                  Start
+                  <Play size={15} />
+                  <span>Start</span>
                 </button>
                 <button
-                  className="btn btn-sm btn-stop"
+                  className="btn hdr-btn hdr-btn-lifecycle btn-stop"
                   onClick={handleStop}
                   disabled={selectedSession.desired_state === "stopped" && !isStreaming}
                   title="Stop active turn & pause session"
                 >
-                  <Square size={13} />
-                  Stop
+                  <Square size={15} />
+                  <span>Stop</span>
                 </button>
                 <button
-                  className="btn btn-sm"
+                  className="btn hdr-btn hdr-btn-icon"
                   onClick={() => loadTranscript(selectedSession.session_id)}
                   disabled={isStreaming}
                   title="Reload transcript from disk"
                 >
-                  <RefreshCw size={13} />
+                  <RefreshCw size={15} />
                 </button>
                 <button
-                  className="btn btn-sm btn-ghost"
+                  className="btn hdr-btn hdr-btn-icon btn-ghost hdr-btn-danger"
                   onClick={handleUnbind}
                   title="Unbind session from AgentWatch"
                 >
-                  <Trash2 size={13} />
+                  <Trash2 size={15} />
                 </button>
               </div>
             </div>
@@ -2298,6 +2484,15 @@ export function AgentWatch({
             );
           })()}
         </div>
+
+        {/* Inner Group Notes Drawer (lives cleanly inside AgentWatch!) */}
+        {notesGroup && (
+          <GroupScratchpad
+            group={notesGroup}
+            refreshTick={refreshTick}
+            onClose={() => setNotesGroupId("")}
+          />
+        )}
       </div>
 
       {/* New Group Modal */}

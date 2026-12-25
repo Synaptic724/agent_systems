@@ -2443,3 +2443,117 @@ textarea {
 .rail-customize-name {
   color: var(--text);
 }
+
+/* AgentWatch Inner Collapsible Sidebar, Sort Bar & Larger Friendly Header Controls */
+.inner-rail-collapsed {
+  width: 48px;
+  flex-shrink: 0;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 4px;
+  gap: 5px;
+}
+
+.inner-session-chip.rt-claude {
+  color: var(--claude-fg);
+  background: var(--claude-bg);
+}
+
+.inner-session-chip.rt-agy {
+  color: var(--agy-fg);
+  background: var(--agy-bg);
+}
+
+.inner-session-chip.active {
+  border-color: var(--accent) !important;
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.inner-sort-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  gap: 6px;
+}
+
+.inner-sort-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+}
+
+.inner-sort-pills {
+  display: inline-flex;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+  gap: 2px;
+}
+
+.inner-sort-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.inner-sort-pill.active {
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* Larger, Friendlier Top-Right Session Header Toolbar */
+.pane-actions-lg {
+  gap: 8px;
+}
+
+.hdr-select {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 8px;
+}
+
+.hdr-btn {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 500;
+  border-radius: 8px;
+  gap: 6px;
+}
+
+.hdr-btn-icon {
+  width: 36px;
+  padding: 0;
+}
+
+.hdr-btn-lifecycle {
+  padding: 0 15px;
+  font-weight: 600;
+}
+
+.hdr-btn-danger:hover:not(:disabled) {
+  background: var(--red-soft) !important;
+  color: var(--red) !important;
+}
+
+.pane-actions-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--border-strong);
+  margin: 0 2px;
+}

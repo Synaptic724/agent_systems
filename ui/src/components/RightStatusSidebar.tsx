@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Database,
   KeyRound,
-  NotebookPen,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -15,7 +14,6 @@ import {
   Users,
 } from "lucide-react";
 import { api } from "../api";
-import { GroupScratchpad } from "./GroupScratchpad";
 import { ALL_RIGHT_RAIL_ITEMS } from "../types";
 import type {
   BoundSession,
@@ -27,28 +25,22 @@ import type {
   UiGroup,
 } from "../types";
 
-export type RightTab = "status" | "notes";
-
 const RIGHT_META: Record<RightRailItemId, { label: string; desc: string }> = {
   infra: { label: "Infrastructure", desc: "NATS JetStream & Postgres health" },
   runtimes: { label: "Runtimes", desc: "Antigravity & Claude CLI auth" },
   turns: { label: "Active Turns", desc: "Currently streaming sessions" },
   agents: { label: "Active Agents", desc: "15-min presence board & DMs" },
   workspace: { label: "Workspace", desc: "Group, session & room counts" },
-  notes: { label: "Group Notes", desc: "Shared Markdown scratchpad" },
   refresh: { label: "Refresh", desc: "Reload status & NATS data" },
 };
 
 interface Props {
   open: boolean;
   onToggleOpen: () => void;
-  tab: RightTab;
-  onTabChange: (tab: RightTab) => void;
   railConfig: RailConfig;
   onRailConfigChange: (patch: Partial<RailConfig>) => void;
   onResetRightRail: () => void;
   health: HealthResponse | null;
-  activeGroupId: string;
   refreshTick: number;
   onJumpToDm: (agentId: string) => void;
   onJumpToSession: (sessionId: string) => void;
@@ -58,13 +50,10 @@ interface Props {
 export function RightStatusSidebar({
   open,
   onToggleOpen,
-  tab,
-  onTabChange,
   railConfig,
   onRailConfigChange,
   onResetRightRail,
   health,
-  activeGroupId,
   refreshTick,
   onJumpToDm,
   onJumpToSession,
@@ -74,16 +63,11 @@ export function RightStatusSidebar({
   const [claudeAuth, setClaudeAuth] = useState<ClaudeAuthStatus | null>(null);
   const [sessions, setSessions] = useState<BoundSession[]>([]);
   const [groups, setGroups] = useState<UiGroup[]>([]);
-  const [selectedNoteGroupId, setSelectedNoteGroupId] = useState(activeGroupId || "default");
   const [loginHint, setLoginHint] = useState("");
   const [showCustomize, setShowCustomize] = useState(false);
   const [dragItem, setDragItem] = useState<RightRailItemId | null>(null);
   const [dropItem, setDropItem] = useState<RightRailItemId | null>(null);
   const customizeRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (activeGroupId) setSelectedNoteGroupId(activeGroupId);
-  }, [activeGroupId]);
 
   useEffect(() => {
     if (!showCustomize) return;
@@ -168,15 +152,6 @@ export function RightStatusSidebar({
   const pgOk = Boolean(health?.postgres?.connected);
   const infraOk = natsOk && pgOk;
   const runtimeWarn = Boolean(health?.binaries?.claude && claudeAuth && !claudeAuth.loggedIn);
-  const noteGroup =
-    groups.find((g) => g.group_id === selectedNoteGroupId) ||
-    groups[0] || {
-      group_id: "default",
-      name: "Workspace",
-      color: "#d97757",
-      sort_order: 0,
-      created_at: "",
-    };
 
   const renderCollapsedIcon = (id: RightRailItemId) => {
     if (id === "infra") return <Radio size={15} />;
@@ -184,7 +159,6 @@ export function RightStatusSidebar({
     if (id === "turns") return <Activity size={15} />;
     if (id === "agents") return <Users size={15} />;
     if (id === "workspace") return <Database size={15} />;
-    if (id === "notes") return <NotebookPen size={15} />;
     return <RefreshCw size={15} />;
   };
 
@@ -194,34 +168,27 @@ export function RightStatusSidebar({
       onRefreshAll();
       return;
     }
-    if (id === "notes") {
-      onTabChange("notes");
-      onToggleOpen();
-      return;
-    }
-    onTabChange("status");
     onToggleOpen();
   };
 
-  const renderCustomizePopover = (alignRight: boolean) =>
+  const renderCustomizePopover = () =>
     showCustomize ? (
       <div
-        className={`rail-customize-popover ${alignRight ? "align-right" : "align-left"}`}
+        className="rail-customize-popover align-right"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="chat-options-header">
-          <span>Customize Right Bar</span>
+          <span>Customize Status Rail</span>
           <button
             className="btn btn-sm btn-ghost"
             style={{ padding: "2px 6px", fontSize: 11 }}
             onClick={onResetRightRail}
-            title="Reset right bar to defaults"
           >
             <RotateCcw size={11} />
             Reset
           </button>
         </div>
-        <div className="rail-customize-hint">Check items to show · drag icons or cards to reorder</div>
+        <div className="rail-customize-hint">Check widgets to show · drag icons or cards to reorder</div>
         {orderedAll.map((id) => (
           <label className="rail-customize-row" key={id}>
             <input
@@ -235,14 +202,13 @@ export function RightStatusSidebar({
       </div>
     ) : null;
 
-  // COLLAPSED SLIM RIGHT ICON RAIL (46px — always visible!)
   if (!open) {
     return (
       <aside className="rail-collapsed rail-right" aria-label="Status rail (collapsed)">
         <button
           className="rail-icon-btn"
           onClick={onToggleOpen}
-          title="Expand Right Status Sidebar (Ctrl+J)"
+          title="Expand Status Sidebar (Ctrl+J)"
         >
           <ChevronLeft size={15} />
         </button>
@@ -256,9 +222,7 @@ export function RightStatusSidebar({
             if (id === "infra") {
               indicator = <span className={`rail-mini-dot ${infraOk ? "ok" : "err"}`} />;
             } else if (id === "runtimes") {
-              indicator = (
-                <span className={`rail-mini-dot ${runtimeWarn ? "warn" : "ok"}`} />
-              );
+              indicator = <span className={`rail-mini-dot ${runtimeWarn ? "warn" : "ok"}`} />;
             } else if (id === "turns" && activeTurnIds.length > 0) {
               indicator = <span className="rail-mini-badge">{activeTurnIds.length}</span>;
             } else if (id === "agents" && activeAgents.length > 0) {
@@ -303,17 +267,16 @@ export function RightStatusSidebar({
           <button
             className={`rail-icon-btn ${showCustomize ? "active" : ""}`}
             onClick={() => setShowCustomize((v) => !v)}
-            title="Add or remove right bar icons"
+            title="Customize right status bar"
           >
             <SlidersHorizontal size={14} />
           </button>
-          {renderCustomizePopover(true)}
+          {renderCustomizePopover()}
         </div>
       </aside>
     );
   }
 
-  // EXPANDED FULL RIGHT SIDEBAR (288px)
   const renderCard = (id: RightRailItemId) => {
     const isDrop = dropItem === id && dragItem !== id;
     const dragProps = {
@@ -543,29 +506,18 @@ export function RightStatusSidebar({
   return (
     <aside className="right-sidebar">
       <div className="right-sidebar-header">
-        <div className="right-sidebar-tabs">
-          <button
-            className={`right-tab-btn ${tab === "status" ? "active" : ""}`}
-            onClick={() => onTabChange("status")}
-          >
-            <Activity size={12} />
-            Status
-          </button>
-          {!hiddenSet.has("notes") && (
-            <button
-              className={`right-tab-btn ${tab === "notes" ? "active" : ""}`}
-              onClick={() => onTabChange("notes")}
-            >
-              <NotebookPen size={12} />
-              Notes
-            </button>
-          )}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, paddingLeft: 4 }}>
+          <Activity size={13} style={{ color: "var(--accent)" }} />
+          <span style={{ fontWeight: 600, fontSize: 12.5 }}>Status</span>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 2, position: "relative" }} ref={customizeRef}>
+        <div
+          style={{ display: "flex", alignItems: "center", gap: 2, position: "relative" }}
+          ref={customizeRef}
+        >
           <button
             className={`btn btn-ghost btn-icon ${showCustomize ? "active" : ""}`}
             onClick={() => setShowCustomize((v) => !v)}
-            title="Customize right bar icons & cards"
+            title="Customize right status bar"
           >
             <SlidersHorizontal size={12} />
           </button>
@@ -588,40 +540,11 @@ export function RightStatusSidebar({
           >
             <ChevronRight size={14} />
           </button>
-          {renderCustomizePopover(true)}
+          {renderCustomizePopover()}
         </div>
       </div>
 
-      {tab === "status" ? (
-        <div className="right-sidebar-body">
-          {visibleItems.map((id) => renderCard(id))}
-        </div>
-      ) : (
-        <div className="right-sidebar-notes-wrap">
-          {groups.length > 1 && (
-            <div style={{ padding: "8px 10px 0" }}>
-              <select
-                className="select"
-                style={{ width: "100%", fontSize: 12 }}
-                value={noteGroup.group_id}
-                onChange={(e) => setSelectedNoteGroupId(e.target.value)}
-              >
-                {groups.map((g) => (
-                  <option key={g.group_id} value={g.group_id}>
-                    Group: {g.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-          <GroupScratchpad
-            group={noteGroup}
-            refreshTick={refreshTick}
-            embedded
-            onClose={onToggleOpen}
-          />
-        </div>
-      )}
+      <div className="right-sidebar-body">{visibleItems.map((id) => renderCard(id))}</div>
     </aside>
   );
 }
