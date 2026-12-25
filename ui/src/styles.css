@@ -2680,7 +2680,8 @@ textarea {
 
 .hdr-group-select {
   padding-left: 25px;
-  max-width: 164px;
+  padding-right: 28px;
+  max-width: 196px;
 }
 
 .hdr-btn-lifecycle {

@@ -102,17 +102,13 @@ export function RightStatusSidebar({
     }
     const rect = customizeBtnRef.current?.getBoundingClientRect();
     const sidebarWidth = open ? 294 : 52;
-    if (open) {
-      setPopoverPos({
-        right: sidebarWidth + 8,
-        top: rect ? Math.max(12, rect.top) : 14,
-      });
-    } else {
-      setPopoverPos({
-        right: sidebarWidth + 8,
-        bottom: rect ? Math.max(12, window.innerHeight - rect.bottom) : 16,
-      });
-    }
+    const clampedTop = rect
+      ? Math.max(12, Math.min(rect.top, window.innerHeight - 280))
+      : 14;
+    setPopoverPos({
+      right: sidebarWidth + 8,
+      top: clampedTop,
+    });
     setShowCustomize(true);
   };
 
@@ -306,12 +302,10 @@ export function RightStatusSidebar({
               </button>
             );
           })}
-        </div>
-
-        <div className="rail-footer-stack">
           <button
             ref={customizeBtnRef}
             className={`rail-icon-btn ${showCustomize ? "active" : ""}`}
+            style={{ opacity: 0.82, marginTop: 2 }}
             onClick={toggleCustomize}
             title="Customize right status bar"
           >
