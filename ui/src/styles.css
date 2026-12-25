@@ -103,22 +103,22 @@ textarea {
   overflow: hidden;
 }
 
-/* Topbar */
+/* Topbar — Classic Themed Menu Bar (36px single bar merged with Electron titlebar) */
 .topbar {
-  height: 49px;
+  height: 36px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 16px;
+  padding: 0 10px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border);
-  gap: 12px;
+  gap: 8px;
 }
 
 .app-shell.is-desktop .topbar {
   -webkit-app-region: drag;
-  padding-right: 152px;
+  padding-right: 146px;
   user-select: none;
 }
 
@@ -126,10 +126,162 @@ textarea {
 .app-shell.is-desktop .topbar a,
 .app-shell.is-desktop .topbar input,
 .app-shell.is-desktop .topbar select,
-.app-shell.is-desktop .topbar .mode-tabs,
-.app-shell.is-desktop .topbar .theme-switcher,
+.app-shell.is-desktop .topbar .menu-root,
 .app-shell.is-desktop .topbar .status-pill {
   -webkit-app-region: no-drag;
+}
+
+.brand-compact {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 2px;
+}
+
+.brand-mark-sm {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: var(--accent);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.menu-root {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.1s;
+}
+
+.menu-trigger:hover,
+.menu-trigger.open {
+  background: var(--bg-hover);
+}
+
+.menu-unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.menu-dropdown {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 235px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-md);
+  padding: 4px;
+  z-index: 200;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.menu-section-title {
+  padding: 4px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.menu-item-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.menu-shortcut {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  padding-left: 14px;
+}
+
+.menu-sep {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 4px;
+}
+
+.menubar-title {
+  margin-left: 10px;
+  font-size: 12px;
+  color: var(--text-faint);
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-pill-compact {
+  padding: 2px 8px;
+  font-size: 11px;
+  gap: 4px;
+}
+
+.menu-unread-pill {
+  border: none;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.menu-unread-pill:hover {
+  background: var(--accent);
+  color: #fff;
 }
 
 /* Custom Theme-Matched Scrollbars (replaces gray Windows scrollbars) */

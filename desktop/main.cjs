@@ -117,7 +117,7 @@ function applyThemeToWindow(win) {
       win.setTitleBarOverlay({
         color: pal.barBg,
         symbolColor: pal.symbol,
-        height: 48,
+        height: 36,
       });
     } catch {
       // ignore if unsupported
@@ -147,7 +147,7 @@ function createWindow(view, bounds) {
           titleBarOverlay: {
             color: pal.barBg,
             symbolColor: pal.symbol,
-            height: 48,
+            height: 36,
           },
         }
       : {}),
@@ -249,6 +249,19 @@ ipcMain.handle("desktop:set-theme", (_event, mode) => {
     applyThemeToAllWindows();
   }
   return { ok: true, themeSource: nativeTheme.themeSource };
+});
+
+ipcMain.handle("desktop:toggle-devtools", (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed()) {
+    win.webContents.toggleDevTools();
+  }
+  return { ok: true };
+});
+
+ipcMain.handle("desktop:quit", () => {
+  app.quit();
+  return { ok: true };
 });
 
 nativeTheme.on("updated", () => {

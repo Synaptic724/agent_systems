@@ -35,7 +35,7 @@ import { requestNotificationPermission, sendDesktopNotification } from "../notif
 import { GroupScratchpad } from "./GroupScratchpad";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
-import type { RelayPayload } from "../App";
+import type { MenuCommand, RelayPayload } from "../App";
 import { DEFAULT_CHAT_SETTINGS } from "../types";
 import type {
   AttachmentItem,
@@ -125,9 +125,17 @@ interface Props {
   refreshTick: number;
   pendingRelay?: RelayPayload | null;
   onRelayHandled?: () => void;
+  menuCommand?: MenuCommand | null;
+  onMenuCommandHandled?: () => void;
 }
 
-export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props) {
+export function AgentWatch({
+  refreshTick,
+  pendingRelay,
+  onRelayHandled,
+  menuCommand,
+  onMenuCommandHandled,
+}: Props) {
   const [groups, setGroups] = useState<UiGroup[]>([]);
   const [sessions, setSessions] = useState<BoundSession[]>([]);
   const [selectedId, setSelectedId] = useState<string>("");
@@ -852,6 +860,30 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
       void runTurnForSession(sessionId, relayText, []);
     }
   }, [pendingRelay, onRelayHandled, runTurnForSession]);
+
+  // Handle top menu bar commands (File -> Bind / New Group, View -> Search / Split / Scratchpad)
+  const lastMenuCmdIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!menuCommand || menuCommand.id === lastMenuCmdIdRef.current) return;
+    lastMenuCmdIdRef.current = menuCommand.id;
+    onMenuCommandHandled?.();
+    if (menuCommand.type === "bind") {
+      void openBindModal();
+    } else if (menuCommand.type === "new-group") {
+      setShowGroupModal(true);
+    } else if (menuCommand.type === "search") {
+      setShowSearch(true);
+      window.setTimeout(() => searchInputRef.current?.focus(), 30);
+    } else if (menuCommand.type === "toggle-scratchpad") {
+      setShowScratchpad((v) => !v);
+    } else if (menuCommand.type === "toggle-split") {
+      setSplitSessionId((prev) => {
+        if (prev) return "";
+        const other = sessionsRef.current.find((s) => s.session_id !== selectedId);
+        return other ? other.session_id : "";
+      });
+    }
+  }, [menuCommand, onMenuCommandHandled, selectedId]);
 
   // Broadcast one prompt to every running session in a group simultaneously
   const handleSendBroadcast = () => {

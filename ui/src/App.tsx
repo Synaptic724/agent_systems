@@ -1,13 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  ExternalLink,
-  MessageSquare,
-  Monitor,
-  Moon,
-  RefreshCw,
-  Sun,
-  Terminal,
-} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Check, RefreshCw } from "lucide-react";
 import { api } from "./api";
 import type { AppView, HealthResponse, ThemeMode } from "./types";
 import { AgentWatch } from "./components/AgentWatch";
@@ -19,6 +11,8 @@ declare global {
       isDesktop: boolean;
       openMessageHub: () => Promise<{ ok: boolean }>;
       setNativeTheme: (mode: ThemeMode) => Promise<{ ok: boolean }>;
+      toggleDevTools?: () => Promise<{ ok: boolean }>;
+      quit?: () => Promise<{ ok: boolean }>;
     };
   }
 }
@@ -28,6 +22,13 @@ export interface RelayPayload {
   sessionId: string;
   prompt: string;
 }
+
+export interface MenuCommand {
+  id: number;
+  type: "bind" | "new-group" | "toggle-split" | "toggle-scratchpad" | "search";
+}
+
+type MenuKey = "file" | "view" | "settings" | null;
 
 function getInitialView(): AppView {
   const params = new URLSearchParams(window.location.search);
@@ -54,6 +55,11 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0);
   const [unreadHubCount, setUnreadHubCount] = useState(0);
   const [pendingRelay, setPendingRelay] = useState<RelayPayload | null>(null);
+  const [menuCmd, setMenuCmd] = useState<MenuCommand | null>(null);
+  const [openMenu, setOpenMenu] = useState<MenuKey>(null);
+
+  const menuBarRef = useRef<HTMLDivElement | null>(null);
+  const isDesktop = Boolean(window.agentCommandDesktop?.isDesktop);
 
   // Sync resolved theme to <html data-theme="..."> and listen to OS changes in system mode
   useEffect(() => {
@@ -69,7 +75,7 @@ export default function App() {
     return () => mq.removeEventListener("change", apply);
   }, [themeMode]);
 
-  // Update browser window title per mode
+  // Update browser/desktop window title per mode
   useEffect(() => {
     const badge = view === "agentwatch" && unreadHubCount > 0 ? `(${unreadHubCount}) ` : "";
     document.title =
@@ -88,10 +94,27 @@ export default function App() {
           setThemeMode(saved);
         }
       })
-      .catch(() => {
-        // fallback to localStorage silently
-      });
+      .catch(() => {});
   }, []);
+
+  // Close open menu on outside click or Escape
+  useEffect(() => {
+    if (!openMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuBarRef.current && !menuBarRef.current.contains(e.target as Node)) {
+        setOpenMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenMenu(null);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openMenu]);
 
   const loadHealth = useCallback(async () => {
     try {
@@ -111,10 +134,12 @@ export default function App() {
   const handleThemeChange = (next: ThemeMode) => {
     setThemeMode(next);
     api.setThemePreference(next).catch(() => {});
+    setOpenMenu(null);
   };
 
   const handleSwitchView = useCallback((next: AppView) => {
     setView(next);
+    setOpenMenu(null);
     if (next === "messagehub") {
       setUnreadHubCount(0);
     }
@@ -127,7 +152,25 @@ export default function App() {
     window.history.replaceState({}, "", url.toString());
   }, []);
 
+  // Keyboard shortcuts Ctrl+1 (AgentWatch) and Ctrl+2 (MessageHub)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
+        if (e.key === "1") {
+          e.preventDefault();
+          handleSwitchView("agentwatch");
+        } else if (e.key === "2") {
+          e.preventDefault();
+          handleSwitchView("messagehub");
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [handleSwitchView]);
+
   const openMessageHubWindow = () => {
+    setOpenMenu(null);
     if (window.agentCommandDesktop?.isDesktop) {
       window.agentCommandDesktop.openMessageHub().catch(() => {});
       return;
@@ -135,6 +178,14 @@ export default function App() {
     const url = new URL(window.location.href);
     url.searchParams.set("view", "messagehub");
     window.open(url.toString(), "MessageHubWindow", "width=1120,height=760");
+  };
+
+  const dispatchAgentWatchCmd = (type: MenuCommand["type"]) => {
+    setOpenMenu(null);
+    if (view !== "agentwatch") {
+      handleSwitchView("agentwatch");
+    }
+    setMenuCmd({ id: Date.now(), type });
   };
 
   const handleHubLiveEvent = useCallback(() => {
@@ -155,6 +206,7 @@ export default function App() {
   );
 
   const triggerRefresh = () => {
+    setOpenMenu(null);
     setRefreshTick((t) => t + 1);
     loadHealth();
   };
@@ -162,90 +214,196 @@ export default function App() {
   const natsOk = Boolean(health?.nats?.connected);
   const pgOk = Boolean(health?.postgres?.connected);
 
-  const isDesktop = Boolean(window.agentCommandDesktop?.isDesktop);
-
   return (
     <div className={`app-shell ${isDesktop ? "is-desktop" : ""}`}>
-      <header className="topbar">
-        <div className="topbar-left">
-          <div className="brand">
-            <span className="brand-mark">AC</span>
-            <span>AgentCommand</span>
+      <header className="topbar menubar">
+        <div className="topbar-left" ref={menuBarRef}>
+          <div className="brand-compact" title="AgentCommand">
+            <span className="brand-mark-sm">AC</span>
           </div>
 
-          <nav className="mode-tabs" aria-label="Workspace mode">
+          {/* Classic Menu Bar: File | View | Settings */}
+          <div className="menu-root">
             <button
-              className={`mode-tab ${view === "agentwatch" ? "active" : ""}`}
-              onClick={() => handleSwitchView("agentwatch")}
+              className={`menu-trigger ${openMenu === "file" ? "open" : ""}`}
+              onClick={() => setOpenMenu((m) => (m === "file" ? null : "file"))}
+              onMouseEnter={() => openMenu && setOpenMenu("file")}
             >
-              <Terminal size={14} />
-              AgentWatch
+              File
             </button>
+            {openMenu === "file" && (
+              <div className="menu-dropdown">
+                <button className="menu-item" onClick={() => dispatchAgentWatchCmd("bind")}>
+                  <span>Bind Session...</span>
+                </button>
+                <button className="menu-item" onClick={() => dispatchAgentWatchCmd("new-group")}>
+                  <span>New Session Group...</span>
+                </button>
+                <div className="menu-sep" />
+                <button className="menu-item" onClick={triggerRefresh}>
+                  <span>Refresh Data</span>
+                  <span className="menu-shortcut">F5</span>
+                </button>
+                <button className="menu-item" onClick={() => window.location.reload()}>
+                  <span>Reload Window</span>
+                  <span className="menu-shortcut">Ctrl+R</span>
+                </button>
+                {isDesktop && (
+                  <>
+                    <div className="menu-sep" />
+                    <button
+                      className="menu-item"
+                      onClick={() => window.agentCommandDesktop?.quit?.()}
+                    >
+                      <span>Exit</span>
+                      <span className="menu-shortcut">Alt+F4</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="menu-root">
             <button
-              className={`mode-tab ${view === "messagehub" ? "active" : ""}`}
-              onClick={() => handleSwitchView("messagehub")}
+              className={`menu-trigger ${openMenu === "view" ? "open" : ""}`}
+              onClick={() => setOpenMenu((m) => (m === "view" ? null : "view"))}
+              onMouseEnter={() => openMenu && setOpenMenu("view")}
             >
-              <MessageSquare size={14} />
-              MessageHub
+              View
               {unreadHubCount > 0 && view !== "messagehub" && (
-                <span className="unread-badge">{unreadHubCount > 99 ? "99+" : unreadHubCount}</span>
+                <span className="menu-unread-dot" title={`${unreadHubCount} new MessageHub event(s)`} />
               )}
             </button>
-          </nav>
+            {openMenu === "view" && (
+              <div className="menu-dropdown">
+                <div className="menu-section-title">Workspace</div>
+                <button className="menu-item" onClick={() => handleSwitchView("agentwatch")}>
+                  <span className="menu-item-check">
+                    {view === "agentwatch" && <Check size={12} />}
+                  </span>
+                  <span>AgentWatch</span>
+                  <span className="menu-shortcut">Ctrl+1</span>
+                </button>
+                <button className="menu-item" onClick={() => handleSwitchView("messagehub")}>
+                  <span className="menu-item-check">
+                    {view === "messagehub" && <Check size={12} />}
+                  </span>
+                  <span>
+                    MessageHub
+                    {unreadHubCount > 0 && view !== "messagehub" && (
+                      <span className="unread-badge" style={{ marginLeft: 6 }}>
+                        {unreadHubCount > 99 ? "99+" : unreadHubCount}
+                      </span>
+                    )}
+                  </span>
+                  <span className="menu-shortcut">Ctrl+2</span>
+                </button>
+                <button className="menu-item" onClick={openMessageHubWindow}>
+                  <span className="menu-item-check" />
+                  <span>Open MessageHub in New Window</span>
+                </button>
+                <div className="menu-sep" />
+                <div className="menu-section-title">AgentWatch Panels</div>
+                <button className="menu-item" onClick={() => dispatchAgentWatchCmd("search")}>
+                  <span className="menu-item-check" />
+                  <span>Search in Chat</span>
+                  <span className="menu-shortcut">Ctrl+F</span>
+                </button>
+                <button className="menu-item" onClick={() => dispatchAgentWatchCmd("toggle-split")}>
+                  <span className="menu-item-check" />
+                  <span>Toggle Split View (2-Up)</span>
+                </button>
+                <button
+                  className="menu-item"
+                  onClick={() => dispatchAgentWatchCmd("toggle-scratchpad")}
+                >
+                  <span className="menu-item-check" />
+                  <span>Toggle Group Scratchpad</span>
+                </button>
+              </div>
+            )}
+          </div>
 
-          {view === "agentwatch" && (
+          <div className="menu-root">
             <button
-              className="btn btn-ghost btn-sm"
-              onClick={openMessageHubWindow}
-              title="Open MessageHub in its own native/browser window"
+              className={`menu-trigger ${openMenu === "settings" ? "open" : ""}`}
+              onClick={() => setOpenMenu((m) => (m === "settings" ? null : "settings"))}
+              onMouseEnter={() => openMenu && setOpenMenu("settings")}
             >
-              <ExternalLink size={13} />
-              Pop out MessageHub
+              Settings
             </button>
-          )}
+            {openMenu === "settings" && (
+              <div className="menu-dropdown">
+                <div className="menu-section-title">Appearance</div>
+                {(
+                  [
+                    ["system", "Theme: System"],
+                    ["dark", "Theme: Dark"],
+                    ["light", "Theme: Light"],
+                  ] as Array<[ThemeMode, string]>
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    className="menu-item"
+                    onClick={() => handleThemeChange(mode)}
+                  >
+                    <span className="menu-item-check">
+                      {themeMode === mode && <Check size={12} />}
+                    </span>
+                    <span>{label}</span>
+                  </button>
+                ))}
+                {isDesktop && (
+                  <>
+                    <div className="menu-sep" />
+                    <button
+                      className="menu-item"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        window.agentCommandDesktop?.toggleDevTools?.();
+                      }}
+                    >
+                      <span className="menu-item-check" />
+                      <span>Toggle Developer Tools</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <span className="menubar-title">
+            {view === "messagehub" ? "MessageHub" : "AgentWatch"} — AgentCommand
+          </span>
         </div>
 
         <div className="topbar-right">
+          {unreadHubCount > 0 && view !== "messagehub" && (
+            <button
+              className="menu-unread-pill"
+              onClick={() => handleSwitchView("messagehub")}
+              title="Open MessageHub"
+            >
+              MessageHub +{unreadHubCount > 99 ? "99+" : unreadHubCount}
+            </button>
+          )}
           <div
-            className="status-pill"
+            className="status-pill status-pill-compact"
             title={`NATS: ${natsOk ? "connected" : "offline"} | Postgres: ${pgOk ? "connected" : "offline"}`}
           >
             <span className={`dot ${natsOk ? "ok" : "err"}`} />
             <span>NATS</span>
-            <span className={`dot ${pgOk ? "ok" : "err"}`} style={{ marginLeft: 4 }} />
+            <span className={`dot ${pgOk ? "ok" : "err"}`} style={{ marginLeft: 3 }} />
             <span>PG</span>
           </div>
-
-          <div className="theme-switcher" role="group" aria-label="Theme mode">
-            <button
-              className={`theme-btn ${themeMode === "system" ? "active" : ""}`}
-              onClick={() => handleThemeChange("system")}
-              title="System-driven theme"
-            >
-              <Monitor size={13} />
-              System
-            </button>
-            <button
-              className={`theme-btn ${themeMode === "dark" ? "active" : ""}`}
-              onClick={() => handleThemeChange("dark")}
-              title="Dark mode"
-            >
-              <Moon size={13} />
-              Dark
-            </button>
-            <button
-              className={`theme-btn ${themeMode === "light" ? "active" : ""}`}
-              onClick={() => handleThemeChange("light")}
-              title="Light mode"
-            >
-              <Sun size={13} />
-              Light
-            </button>
-          </div>
-
-          <button className="btn btn-sm" onClick={triggerRefresh} title="Refresh data">
-            <RefreshCw size={13} />
-            Refresh
+          <button
+            className="btn btn-ghost btn-icon"
+            onClick={triggerRefresh}
+            title="Refresh data"
+            style={{ padding: 4 }}
+          >
+            <RefreshCw size={12} />
           </button>
         </div>
       </header>
@@ -255,6 +413,8 @@ export default function App() {
           refreshTick={refreshTick}
           pendingRelay={pendingRelay}
           onRelayHandled={() => setPendingRelay(null)}
+          menuCommand={menuCmd}
+          onMenuCommandHandled={() => setMenuCmd(null)}
         />
       </div>
       <div style={{ display: view === "messagehub" ? "flex" : "none", flex: 1, minHeight: 0 }}>
