@@ -10,14 +10,17 @@ Never reads credential/secret files or contacts undocumented endpoints.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import concurrent.futures
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import threading
 import time
 from typing import Any, Optional
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import discover_sessions
@@ -41,11 +44,13 @@ UNSLOTH_HOME_DIR = Path.home() / ".unsloth"
 CODEX_HOME_DIR = Path.home() / ".codex"
 
 
-def _probe_loopback_http(url: str, timeout: float = 2.0) -> dict[str, Any]:
+def _probe_loopback_http(url: str, timeout: float = 1.0) -> dict[str, Any]:
     """Perform a safe loopback-only HTTP GET health probe (never follows external hosts)."""
     clean = url.strip()
     if not clean.startswith(("http://127.0.0.1", "http://localhost")):
         return {"reachable": False, "status_code": 0, "error": "Only loopback URLs (127.0.0.1 / localhost) are probed."}
+    if not _is_loopback_port_open(clean, timeout=0.18):
+        return {"reachable": False, "status_code": 0, "data": None, "error": "Port not listening"}
     try:
         req = urllib.request.Request(clean, method="GET")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -104,14 +109,21 @@ def get_opencode_status(server_url: str = "http://127.0.0.1:4096") -> dict[str, 
     exe = _find_opencode_exe()
     version = ""
     if exe:
-        proc = _safe_run([exe, "--version"], timeout=5.0)
-        if proc and proc.returncode == 0:
-            version = proc.stdout.strip()
+        version = str(
+            _cached_cli_value(
+                f"ver:{exe}",
+                lambda: (p.stdout.strip() if (p := _safe_run([exe, "--version"], 5.0)) and p.returncode == 0 else ""),
+            )
+            or ""
+        )
 
     base = server_url.rstrip("/") or "http://127.0.0.1:4096"
-    probe = _probe_loopback_http(f"{base}/global/health", timeout=1.5)
-    if not probe["reachable"]:
-        probe = _probe_loopback_http(f"{base}/session", timeout=1.5)
+    if _is_loopback_port_open(base, timeout=0.18):
+        probe = _probe_loopback_http(f"{base}/global/health", timeout=1.0)
+        if not probe["reachable"]:
+            probe = _probe_loopback_http(f"{base}/session", timeout=1.0)
+    else:
+        probe = {"reachable": False, "status_code": 0, "error": "Headless server not running on configured port"}
 
     return {
         "installed": bool(exe),
@@ -132,9 +144,13 @@ def get_unsloth_status(server_url: str = "http://127.0.0.1:8888") -> dict[str, A
     exe = _find_unsloth_exe()
     version = ""
     if exe:
-        proc = _safe_run([exe, "--version"], timeout=6.0)
-        if proc and proc.returncode == 0:
-            version = proc.stdout.strip()
+        version = str(
+            _cached_cli_value(
+                f"ver:{exe}",
+                lambda: (p.stdout.strip() if (p := _safe_run([exe, "--version"], 6.0)) and p.returncode == 0 else ""),
+            )
+            or ""
+        )
 
     engines = [
         name
@@ -143,16 +159,18 @@ def get_unsloth_status(server_url: str = "http://127.0.0.1:8888") -> dict[str, A
     ]
 
     base = server_url.rstrip("/") or "http://127.0.0.1:8888"
-    models_probe = _probe_loopback_http(f"{base}/v1/models", timeout=1.5)
-    online = bool(models_probe["reachable"])
+    online = False
     loaded_models: list[str] = []
-    if online and isinstance(models_probe.get("data"), dict):
-        for item in models_probe["data"].get("data") or []:
-            if isinstance(item, dict) and item.get("id"):
-                loaded_models.append(str(item["id"]))
-    if not online:
-        health_probe = _probe_loopback_http(f"{base}/health", timeout=1.5)
-        online = bool(health_probe["reachable"])
+    if _is_loopback_port_open(base, timeout=0.18):
+        models_probe = _probe_loopback_http(f"{base}/v1/models", timeout=1.0)
+        online = bool(models_probe["reachable"])
+        if online and isinstance(models_probe.get("data"), dict):
+            for item in models_probe["data"].get("data") or []:
+                if isinstance(item, dict) and item.get("id"):
+                    loaded_models.append(str(item["id"]))
+        if not online:
+            health_probe = _probe_loopback_http(f"{base}/health", timeout=1.0)
+            online = bool(health_probe["reachable"])
 
     port_str = base.rsplit(":", 1)[-1] if ":" in base else "8888"
     return {
@@ -211,6 +229,33 @@ _claude_scan_state: dict[str, Any] = {
     "summary": None,
 }
 _agy_quota_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_static_cli_cache: dict[str, tuple[float, Any]] = {}
+_overview_cache: dict[str, Any] = {"ts": 0.0, "key": "", "data": None}
+
+
+def _cached_cli_value(key: str, fn: Any, ttl_seconds: float = 300.0, force: bool = False) -> Any:
+    """Cache slow static CLI version/MCP metadata for ``ttl_seconds``."""
+    now = time.monotonic()
+    hit = _static_cli_cache.get(key)
+    if not force and hit is not None and (now - hit[0]) < ttl_seconds:
+        return hit[1]
+    val = fn()
+    _static_cli_cache[key] = (now, val)
+    return val
+
+
+def _is_loopback_port_open(base_url: str, timeout: float = 0.2) -> bool:
+    """Fast TCP check on loopback so closed ports fail in <=200ms instead of multi-second retries."""
+    parsed = urllib.parse.urlparse(base_url.strip())
+    host = parsed.hostname or ""
+    if host not in ("127.0.0.1", "localhost"):
+        return False
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 
 def _safe_run(cmd: list[str], timeout: float = 10.0) -> Optional[subprocess.CompletedProcess[str]]:
@@ -1029,36 +1074,84 @@ def get_provider_overview(
     opencode_url: str = "http://127.0.0.1:4096",
     unsloth_url: str = "http://127.0.0.1:8888",
 ) -> dict[str, Any]:
-    """Return unified Usage, Account, Runtime, and Settings snapshot for both providers."""
-    # Trigger non-blocking incremental Claude scan (returns cached immediately if warm)
+    """Return unified Usage, Account, Runtime, and Settings snapshot for all providers.
+
+    Runs independent CLI and loopback probes in parallel and caches static version/MCP
+    metadata so cold loads stay ~1-2s and cached polls return in milliseconds.
+    """
     _trigger_claude_scan_background(force=force_refresh)
 
+    cache_key = f"{opencode_url}|{unsloth_url}"
+    now_mono = time.monotonic()
+    if (
+        not force_refresh
+        and _overview_cache["data"] is not None
+        and _overview_cache["key"] == cache_key
+        and (now_mono - float(_overview_cache["ts"])) < 15.0
+    ):
+        cached_copy = dict(_overview_cache["data"])
+        with _scan_lock:
+            claude_usage = _claude_scan_state["summary"]
+            claude_scanning = bool(_claude_scan_state["running"])
+            claude_scan_err = str(_claude_scan_state["last_error"] or "")
+        cached_claude = dict(cached_copy["claude"])
+        cached_claude["live_quota"] = get_claude_live_quota()
+        cached_claude["local_usage"] = claude_usage
+        cached_claude["scanning"] = claude_scanning
+        cached_claude["scan_error"] = claude_scan_err
+        cached_claude["settings"] = {
+            **cached_claude["settings"],
+            "statusline_hook_enabled": is_claude_statusline_hook_enabled(),
+        }
+        cached_copy["claude"] = cached_claude
+        return cached_copy
+
     agy_exe = discover_sessions.find_agy_exe()
-    agy_ver_proc = _safe_run([agy_exe, "--version"], timeout=5.0) if agy_exe else None
-    agy_version = agy_ver_proc.stdout.strip() if agy_ver_proc and agy_ver_proc.returncode == 0 else ""
 
-    agy_srv_proc = _safe_run([agy_exe, "server", "status"], timeout=5.0) if agy_exe else None
-    agy_server_status = (
-        agy_srv_proc.stdout.strip().replace("Status:", "").strip()
-        if agy_srv_proc and agy_srv_proc.stdout.strip()
-        else "unknown"
-    )
+    def _get_agy_meta() -> tuple[str, str, list[dict[str, str]]]:
+        if not agy_exe:
+            return "", "missing", []
+        ver = str(
+            _cached_cli_value(
+                f"ver:{agy_exe}",
+                lambda: (p.stdout.strip() if (p := _safe_run([agy_exe, "--version"], 5.0)) and p.returncode == 0 else ""),
+                force=force_refresh,
+            )
+            or ""
+        )
+        srv_p = _safe_run([agy_exe, "server", "status"], timeout=4.0)
+        srv = srv_p.stdout.strip().replace("Status:", "").strip() if srv_p and srv_p.stdout.strip() else "unknown"
+        mcps = _cached_cli_value(
+            f"mcp:{agy_exe}",
+            lambda: (
+                _parse_agy_mcp_list(p.stdout)
+                if (p := _safe_run([agy_exe, "mcp", "list"], 6.0)) and p.returncode == 0
+                else []
+            ),
+            force=force_refresh,
+        )
+        return ver, srv, mcps
 
-    agy_mcp_proc = _safe_run([agy_exe, "mcp", "list"], timeout=6.0) if agy_exe else None
-    agy_mcps = (
-        _parse_agy_mcp_list(agy_mcp_proc.stdout)
-        if agy_mcp_proc and agy_mcp_proc.returncode == 0
-        else []
-    )
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+        f_agy_meta = ex.submit(_get_agy_meta)
+        f_agy_quota = ex.submit(get_agy_quota, force_refresh)
+        f_agy_local = ex.submit(get_agy_local_usage)
+        f_claude_acct = ex.submit(get_claude_account_status)
+        f_opencode = ex.submit(get_opencode_status, opencode_url)
+        f_unsloth = ex.submit(get_unsloth_status, unsloth_url)
+        f_codex = ex.submit(get_codex_status)
 
-    agy_quota = get_agy_quota(force_refresh=force_refresh)
-    agy_local = get_agy_local_usage()
+        agy_version, agy_server_status, agy_mcps = f_agy_meta.result()
+        agy_quota = f_agy_quota.result()
+        agy_local = f_agy_local.result()
+        claude_account = f_claude_acct.result()
+        opencode_info = f_opencode.result()
+        unsloth_info = f_unsloth.result()
+        codex_info = f_codex.result()
+
     agy_settings = _read_json_file(AGY_SETTINGS_PATH)
-
-    claude_account = get_claude_account_status()
     claude_settings = _read_json_file(CLAUDE_SETTINGS_PATH)
 
-    # Read configured Claude MCP server names safely (no secret env values)
     claude_json = _read_json_file(CLAUDE_STATE_JSON_PATH)
     claude_mcps: list[dict[str, str]] = []
     for name, cfg in (claude_json.get("mcpServers") or {}).items():
@@ -1076,7 +1169,7 @@ def get_provider_overview(
         claude_scanning = bool(_claude_scan_state["running"])
         claude_scan_err = str(_claude_scan_state["last_error"] or "")
 
-    return {
+    result = {
         "ok": True,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "antigravity": {
@@ -1107,10 +1200,14 @@ def get_provider_overview(
             "scan_error": claude_scan_err,
             "official_usage_url": "https://claude.ai/settings/usage",
         },
-        "opencode": get_opencode_status(server_url=opencode_url),
-        "unsloth": get_unsloth_status(server_url=unsloth_url),
-        "codex": get_codex_status(),
+        "opencode": opencode_info,
+        "unsloth": unsloth_info,
+        "codex": codex_info,
     }
+    _overview_cache["ts"] = time.monotonic()
+    _overview_cache["key"] = cache_key
+    _overview_cache["data"] = result
+    return result
 
 
 def update_agy_settings(patch: dict[str, Any]) -> dict[str, Any]:
