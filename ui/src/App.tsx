@@ -125,7 +125,7 @@ export default function App() {
 
   // Left rail customize & drag-and-drop state
   const [showLeftCustomize, setShowLeftCustomize] = useState(false);
-  const [leftPopoverPos, setLeftPopoverPos] = useState<{ left: number; bottom: number } | null>(null);
+  const [leftPopoverPos, setLeftPopoverPos] = useState<{ left: number; top: number } | null>(null);
   const [leftDragItem, setLeftDragItem] = useState<LeftRailItemId | null>(null);
   const [leftDropItem, setLeftDropItem] = useState<LeftRailItemId | null>(null);
   const leftCustomizeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -201,7 +201,7 @@ export default function App() {
     const drawerWidth = leftNavOpen ? 204 : 52;
     setLeftPopoverPos({
       left: Math.max(drawerWidth + 8, (rect?.right ?? drawerWidth) + 10),
-      bottom: rect ? Math.max(12, window.innerHeight - rect.bottom) : 16,
+      top: rect ? Math.min(window.innerHeight - 220, Math.max(12, rect.top)) : 120,
     });
     setShowLeftCustomize(true);
   };
@@ -402,7 +402,7 @@ export default function App() {
           <div
             ref={leftPopoverElRef}
             className="rail-customize-popover rail-customize-floating"
-            style={{ left: leftPopoverPos.left, bottom: leftPopoverPos.bottom }}
+            style={{ left: leftPopoverPos.left, top: leftPopoverPos.top, bottom: "auto" }}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="chat-options-header">
@@ -506,9 +506,21 @@ export default function App() {
                   </button>
                 );
               })}
+              <button
+                ref={leftCustomizeBtnRef}
+                className={`left-nav-btn ${showLeftCustomize ? "active" : ""}`}
+                style={{ opacity: 0.78, marginTop: 4 }}
+                onClick={toggleLeftCustomize}
+                title="Add or remove items on this bar"
+              >
+                <span className="left-nav-btn-left">
+                  <SlidersHorizontal size={14} />
+                  <span>Customize</span>
+                </span>
+              </button>
             </div>
 
-            {/* Bottom-Left: Theme + Settings + Customize */}
+            {/* Bottom-Left: Theme + Settings */}
             <div className="left-nav-footer">
               <div className="left-nav-theme-row" role="group" aria-label="Theme">
                 <button
@@ -533,26 +545,15 @@ export default function App() {
                   <Sun size={12} />
                 </button>
               </div>
-              <div style={{ display: "flex", gap: 4 }}>
-                <button
-                  className="left-nav-btn"
-                  style={{ flex: 1 }}
-                  onClick={() => setShowSettingsModal(true)}
-                >
-                  <span className="left-nav-btn-left">
-                    <Settings size={15} />
-                    <span>Settings</span>
-                  </span>
-                </button>
-                <button
-                  ref={leftCustomizeBtnRef}
-                  className={`btn btn-ghost btn-icon ${showLeftCustomize ? "active" : ""}`}
-                  onClick={toggleLeftCustomize}
-                  title="Customize left rail icons"
-                >
-                  <SlidersHorizontal size={14} />
-                </button>
-              </div>
+              <button
+                className="left-nav-btn"
+                onClick={() => setShowSettingsModal(true)}
+              >
+                <span className="left-nav-btn-left">
+                  <Settings size={15} />
+                  <span>Settings</span>
+                </span>
+              </button>
             </div>
           </nav>
         ) : (
@@ -612,17 +613,18 @@ export default function App() {
                   </button>
                 );
               })}
-            </div>
-
-            <div className="rail-footer-stack">
               <button
                 ref={leftCustomizeBtnRef}
                 className={`rail-icon-btn ${showLeftCustomize ? "active" : ""}`}
+                style={{ opacity: 0.78, marginTop: 2 }}
                 onClick={toggleLeftCustomize}
                 title="Customize left rail icons"
               >
                 <SlidersHorizontal size={14} />
               </button>
+            </div>
+
+            <div className="rail-footer-stack">
               <button
                 className="rail-icon-btn"
                 onClick={cycleTheme}
