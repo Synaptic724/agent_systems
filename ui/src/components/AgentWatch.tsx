@@ -16,12 +16,15 @@ import {
   FolderPlus,
   Gauge,
   ImagePlus,
+  Inbox,
   KeyRound,
+  Link2,
   ListEnd,
   Megaphone,
   MoreHorizontal,
   Navigation,
   NotebookPen,
+  Pencil,
   Play,
   Plus,
   Quote,
@@ -30,6 +33,7 @@ import {
   Send,
   Settings2,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Star,
   Trash2,
@@ -173,6 +177,22 @@ export function AgentWatch({
   const [newGroupName, setNewGroupName] = useState("");
   const [newGroupColor, setNewGroupColor] = useState(GROUP_COLORS[0]);
 
+  // Create New Session modal
+  const [showNewSessionModal, setShowNewSessionModal] = useState(false);
+  const [newSessRuntime, setNewSessRuntime] = useState<RuntimeKind>("agy");
+  const [newSessLabel, setNewSessLabel] = useState("");
+  const [newSessGroupId, setNewSessGroupId] = useState("unsorted");
+  const [newSessModel, setNewSessModel] = useState("");
+  const [newSessEffort, setNewSessEffort] = useState("");
+  const [newSessCwd, setNewSessCwd] = useState("C:\\Users\\Mark\\Desktop\\MyRepos\\agent_systems");
+  const [newSessAgentId, setNewSessAgentId] = useState("");
+  const [newSessFirstPrompt, setNewSessFirstPrompt] = useState("");
+  const [newSessCreating, setNewSessCreating] = useState(false);
+
+  // Inline header title rename
+  const [renamingTitle, setRenamingTitle] = useState(false);
+  const [renameDraft, setRenameDraft] = useState("");
+
   // Group Broadcast modal
   const [broadcastGroup, setBroadcastGroup] = useState<UiGroup | null>(null);
   const [broadcastPrompt, setBroadcastPrompt] = useState("");
@@ -275,9 +295,10 @@ export function AgentWatch({
     return () => window.clearInterval(id);
   }, []);
 
-  // Close header overflow menu on outside click, Escape, or session change
+  // Close header overflow menu and inline rename on outside click, Escape, or session change
   useEffect(() => {
     setShowHeaderMenu(false);
+    setRenamingTitle(false);
   }, [selectedId]);
 
   useEffect(() => {
@@ -700,52 +721,97 @@ export function AgentWatch({
 
   const runTurnForSession = useCallback(
     async (sid: string, text: string, attachments: AttachmentItem[] = []) => {
-      streamingRef.current[sid] = true;
-      stoppedManuallyRef.current[sid] = false;
-      setStreamingBySession((prev) => ({ ...prev, [sid]: true }));
-      setSessionError(sid, "");
+      let currentSid = sid;
+      streamingRef.current[currentSid] = true;
+      stoppedManuallyRef.current[currentSid] = false;
+      setStreamingBySession((prev) => ({ ...prev, [currentSid]: true }));
+      setSessionError(currentSid, "");
 
       const nowIso = new Date().toISOString();
       setTurnsBySession((prev) => ({
         ...prev,
-        [sid]: [
-          ...(prev[sid] || []),
+        [currentSid]: [
+          ...(prev[currentSid] || []),
           { role: "user", text: text || "(screenshot)", tools: [], attachments, timestamp: nowIso },
           { role: "assistant", text: "", tools: [], timestamp: nowIso, streaming: true },
         ],
       }));
 
       const controller = new AbortController();
-      abortsRef.current[sid] = controller;
+      abortsRef.current[currentSid] = controller;
+
+      const migrateSessionKey = (oldId: string, newId: string) => {
+        if (!oldId || !newId || oldId === newId) return;
+        currentSid = newId;
+        streamingRef.current[newId] = streamingRef.current[oldId];
+        delete streamingRef.current[oldId];
+        stoppedManuallyRef.current[newId] = stoppedManuallyRef.current[oldId];
+        delete stoppedManuallyRef.current[oldId];
+        abortsRef.current[newId] = controller;
+        if (abortsRef.current[oldId] === controller) {
+          delete abortsRef.current[oldId];
+        }
+        if (queuesRef.current[oldId]) {
+          queuesRef.current[newId] = [
+            ...(queuesRef.current[oldId] || []),
+            ...(queuesRef.current[newId] || []),
+          ];
+          delete queuesRef.current[oldId];
+        }
+        const rekeyMap = <T,>(prev: Record<string, T>): Record<string, T> => {
+          if (!(oldId in prev)) return prev;
+          const next = { ...prev, [newId]: prev[oldId] };
+          delete next[oldId];
+          return next;
+        };
+        setTurnsBySession(rekeyMap);
+        setStreamingBySession(rekeyMap);
+        setQueuesBySession(rekeyMap);
+        setDraftsBySession(rekeyMap);
+        setAttachmentsBySession(rekeyMap);
+        setErrorsBySession(rekeyMap);
+        setContextBySession(rekeyMap);
+        setSelectedId((cur) => (cur === oldId ? newId : cur));
+        setSplitSessionId((cur) => (cur === oldId ? newId : cur));
+        setSessions((prev) =>
+          prev.map((s) => (s.session_id === oldId ? { ...s, session_id: newId } : s))
+        );
+      };
 
       try {
         await api.streamTurn(
           sid,
           text,
           (ev) => {
+            if (ev.type === "session_rebound" && ev.old_session_id && ev.session_id) {
+              migrateSessionKey(ev.old_session_id, ev.session_id);
+              void loadSidebar();
+              return;
+            }
+            const activeSid = currentSid;
             if (ev.type === "delta" && ev.text) {
               setTurnsBySession((prev) => {
-                const list = [...(prev[sid] || [])];
+                const list = [...(prev[activeSid] || [])];
                 const last = list[list.length - 1];
                 if (last && last.role === "assistant") {
                   list[list.length - 1] = { ...last, text: last.text + ev.text };
                 }
-                return { ...prev, [sid]: list };
+                return { ...prev, [activeSid]: list };
               });
             } else if (ev.type === "tool" && ev.name) {
               setTurnsBySession((prev) => {
-                const list = [...(prev[sid] || [])];
+                const list = [...(prev[activeSid] || [])];
                 const last = list[list.length - 1];
                 if (last && last.role === "assistant" && !last.tools.includes(ev.name!)) {
                   list[list.length - 1] = { ...last, tools: [...last.tools, ev.name!] };
                 }
-                return { ...prev, [sid]: list };
+                return { ...prev, [activeSid]: list };
               });
             } else if (ev.type === "error" || ev.type === "busy") {
               const msg = ev.error || "Turn failed";
-              setSessionError(sid, msg);
+              setSessionError(activeSid, msg);
               setTurnsBySession((prev) => {
-                const list = [...(prev[sid] || [])];
+                const list = [...(prev[activeSid] || [])];
                 const last = list[list.length - 1];
                 if (last && last.role === "assistant") {
                   list[list.length - 1] = {
@@ -755,11 +821,11 @@ export function AgentWatch({
                     error: true,
                   };
                 }
-                return { ...prev, [sid]: list };
+                return { ...prev, [activeSid]: list };
               });
             } else if (ev.type === "done") {
               setTurnsBySession((prev) => {
-                const list = [...(prev[sid] || [])];
+                const list = [...(prev[activeSid] || [])];
                 const last = list[list.length - 1];
                 if (last && last.role === "assistant") {
                   list[list.length - 1] = {
@@ -769,11 +835,11 @@ export function AgentWatch({
                     streaming: false,
                   };
                 }
-                return { ...prev, [sid]: list };
+                return { ...prev, [activeSid]: list };
               });
               if (!ev.stopped && chatSettingsRef.current.notificationsEnabled) {
-                const meta = sessionsRef.current.find((s) => s.session_id === sid);
-                const title = `${meta?.runtime === "claude" ? "Claude" : "Antigravity"} (${meta?.label || sid.slice(0, 8)}) finished`;
+                const meta = sessionsRef.current.find((s) => s.session_id === activeSid);
+                const title = `${meta?.runtime === "claude" ? "Claude" : "Antigravity"} (${meta?.label || activeSid.slice(0, 8)}) finished`;
                 sendDesktopNotification(title, ev.text || "Turn completed.", true);
               }
             }
@@ -783,32 +849,100 @@ export function AgentWatch({
         );
       } catch (e) {
         if ((e as Error).name !== "AbortError") {
-          setSessionError(sid, e instanceof Error ? e.message : String(e));
+          setSessionError(currentSid, e instanceof Error ? e.message : String(e));
         }
       } finally {
-        const isCurrentRun = abortsRef.current[sid] === controller;
+        const activeSid = currentSid;
+        const isCurrentRun = abortsRef.current[activeSid] === controller;
         if (isCurrentRun) {
-          streamingRef.current[sid] = false;
-          delete abortsRef.current[sid];
-          setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+          streamingRef.current[activeSid] = false;
+          delete abortsRef.current[activeSid];
+          setStreamingBySession((prev) => ({ ...prev, [activeSid]: false }));
         }
         loadSidebar();
-        void loadSessionContext(sid);
+        void loadSessionContext(activeSid);
 
         // Automatically dispatch the next queued message unless user manually clicked Stop or steered
-        if (isCurrentRun && !stoppedManuallyRef.current[sid]) {
-          const pending = queuesRef.current[sid] || [];
+        if (isCurrentRun && !stoppedManuallyRef.current[activeSid]) {
+          const pending = queuesRef.current[activeSid] || [];
           if (pending.length > 0) {
             const [nextItem, ...rest] = pending;
-            queuesRef.current[sid] = rest;
-            setQueuesBySession((prev) => ({ ...prev, [sid]: rest }));
-            void runTurnForSession(sid, nextItem.text, nextItem.attachments);
+            queuesRef.current[activeSid] = rest;
+            setQueuesBySession((prev) => ({ ...prev, [activeSid]: rest }));
+            void runTurnForSession(activeSid, nextItem.text, nextItem.attachments);
           }
         }
       }
     },
     [loadSidebar, setSessionError]
   );
+
+  const openNewSessionModal = (defaultRuntime: RuntimeKind = "agy") => {
+    setNewSessRuntime(defaultRuntime);
+    setNewSessLabel("");
+    const hasUnsorted = groups.some((g) => g.group_id === "unsorted");
+    setNewSessGroupId(hasUnsorted ? "unsorted" : groups[0]?.group_id || "default");
+    setNewSessModel(defaultRuntime === "claude" ? "opus[1m]" : "");
+    setNewSessEffort("");
+    setNewSessCwd(selectedSession?.cwd || "C:\\Users\\Mark\\Desktop\\MyRepos\\agent_systems");
+    setNewSessAgentId("");
+    setNewSessFirstPrompt("");
+    setShowNewSessionModal(true);
+  };
+
+  const handleCreateNewSession = async () => {
+    if (newSessCreating) return;
+    setNewSessCreating(true);
+    try {
+      const res = await api.bindSession({
+        runtime: newSessRuntime,
+        group_id: newSessGroupId || "unsorted",
+        label: newSessLabel.trim(),
+        cwd: newSessCwd.trim(),
+        agent_id: newSessAgentId.trim(),
+        model: newSessModel.trim(),
+        effort: newSessEffort.trim(),
+        spawn_new: true,
+      });
+      const createdId = res.session.session_id;
+      const firstPrompt = newSessFirstPrompt.trim();
+      setShowNewSessionModal(false);
+      await loadSidebar();
+      setSelectedId(createdId);
+      setTurnsBySession((prev) => ({ ...prev, [createdId]: [] }));
+      if (firstPrompt) {
+        void runTurnForSession(createdId, firstPrompt, []);
+      } else {
+        window.setTimeout(() => composerTextareaRef.current?.focus(), 60);
+      }
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setNewSessCreating(false);
+    }
+  };
+
+  const startInlineRename = () => {
+    if (!selectedSession) return;
+    setRenameDraft(selectedSession.label || selectedSession.discovered_title || "");
+    setRenamingTitle(true);
+  };
+
+  const commitInlineRename = async () => {
+    if (!selectedSession) {
+      setRenamingTitle(false);
+      return;
+    }
+    const nextName = renameDraft.trim();
+    setRenamingTitle(false);
+    if (!nextName || nextName === selectedSession.label) return;
+    try {
+      await api.patchSession(selectedSession.session_id, { label: nextName });
+      await loadSidebar();
+    } catch (e) {
+      setSessionError(selectedSession.session_id, e instanceof Error ? e.message : String(e));
+    }
+  };
 
   const openBindModal = async () => {
     setShowBindModal(true);
@@ -1430,9 +1564,21 @@ export function AgentWatch({
               >
                 <FolderPlus size={14} />
               </button>
-              <button className="btn btn-sm btn-primary" onClick={openBindModal}>
-                <Plus size={13} />
+              <button
+                className="btn btn-sm"
+                onClick={openBindModal}
+                title="Bind an existing local Claude or Antigravity session ID"
+              >
+                <Link2 size={12} />
                 Bind
+              </button>
+              <button
+                className="btn btn-sm btn-primary"
+                onClick={() => openNewSessionModal("agy")}
+                title="Create a brand-new named Antigravity or Claude Code session (1M max)"
+              >
+                <Plus size={13} />
+                New
               </button>
               <button
                 className="btn btn-sm btn-ghost btn-icon"
@@ -1502,7 +1648,11 @@ export function AgentWatch({
                   >
                     <div className="group-header-left">
                       {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                      <span className="group-color" style={{ background: g.color }} />
+                      {g.group_id === "unsorted" ? (
+                        <Inbox size={12} style={{ color: g.color, flexShrink: 0 }} />
+                      ) : (
+                        <span className="group-color" style={{ background: g.color }} />
+                      )}
                       <span>{g.name}</span>
                       <span className="group-count">{members.length}</span>
                     </div>
@@ -1542,7 +1692,7 @@ export function AgentWatch({
                           <Megaphone size={12} />
                         </button>
                       )}
-                      {g.group_id !== "default" && (
+                      {g.group_id !== "default" && g.group_id !== "unsorted" && (
                         <button
                           className="btn btn-ghost btn-icon"
                           title="Delete group"
@@ -1673,8 +1823,19 @@ export function AgentWatch({
           >
             <ChevronRight size={15} />
           </button>
-          <button className="rail-icon-btn" onClick={openBindModal} title="Bind Session">
+          <button
+            className="rail-icon-btn"
+            onClick={() => openNewSessionModal("agy")}
+            title="New Session (Antigravity or Claude Code)"
+          >
             <Plus size={15} />
+          </button>
+          <button
+            className="rail-icon-btn"
+            onClick={openBindModal}
+            title="Bind Existing Session ID"
+          >
+            <Link2 size={14} />
           </button>
           <button
             className="rail-icon-btn"
@@ -1735,9 +1896,31 @@ export function AgentWatch({
                   <span className={`badge badge-${selectedSession.runtime}`}>
                     {selectedSession.runtime}
                   </span>
-                  <span className="pane-title">
-                    {selectedSession.label || selectedSession.discovered_title || "Session"}
-                  </span>
+                  {renamingTitle ? (
+                    <input
+                      className="input pane-title-input"
+                      autoFocus
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onBlur={() => void commitInlineRename()}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void commitInlineRename();
+                        } else if (e.key === "Escape") {
+                          setRenamingTitle(false);
+                        }
+                      }}
+                    />
+                  ) : (
+                    <span
+                      className="pane-title pane-title-editable"
+                      onDoubleClick={startInlineRename}
+                      title="Double-click to rename session"
+                    >
+                      {selectedSession.label || selectedSession.discovered_title || "Session"}
+                    </span>
+                  )}
                   <span
                     className={`badge pane-status-badge ${
                       isStreaming || selectedSession.busy
@@ -1879,6 +2062,16 @@ export function AgentWatch({
 
                         {showHeaderMenu && (
                           <div className="hdr-more-menu" role="menu">
+                            <button
+                              className="hdr-more-item"
+                              onClick={() => {
+                                setShowHeaderMenu(false);
+                                startInlineRename();
+                              }}
+                            >
+                              <Pencil size={14} />
+                              <span>Rename Session</span>
+                            </button>
                             <button
                               className="hdr-more-item"
                               onClick={() => {
@@ -2937,13 +3130,19 @@ export function AgentWatch({
           <div className="empty-state">
             <h3>AgentWatch</h3>
             <p>
-              Organize your Antigravity &amp; Claude Code sessions into groups, bind known session
-              IDs, and chat directly from outside either CLI.
+              Start a brand-new Antigravity or Claude Code chat (lands in Unsorted Chats ready to
+              drag into any group), or bind an existing session ID.
             </p>
-            <button className="btn btn-primary" onClick={openBindModal}>
-              <Plus size={14} />
-              Bind Known Session ID
-            </button>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="btn btn-primary" onClick={() => openNewSessionModal("agy")}>
+                <Plus size={14} />
+                New Session
+              </button>
+              <button className="btn" onClick={openBindModal}>
+                <Link2 size={14} />
+                Bind Existing ID
+              </button>
+            </div>
           </div>
         )}
           </main>
@@ -3120,6 +3319,201 @@ export function AgentWatch({
           />
         )}
       </div>
+
+      {/* Create New Session Modal */}
+      {showNewSessionModal && (() => {
+        const runtimeCatalog =
+          newSessRuntime === "claude" ? modelsCatalog?.claude : modelsCatalog?.agy;
+        const familyList = runtimeCatalog?.families || [];
+        const selectedFamily = familyList.find(
+          (f) => f.id === newSessModel || newSessModel.startsWith(`${f.id}-`)
+        );
+        const effortList =
+          selectedFamily && selectedFamily.efforts.length > 0
+            ? selectedFamily.efforts
+            : runtimeCatalog?.efforts || ["low", "medium", "high", "xhigh", "max"];
+        return (
+          <div className="modal-backdrop" onClick={() => setShowNewSessionModal(false)}>
+            <div className="modal" style={{ maxWidth: 560 }} onClick={(e) => e.stopPropagation()}>
+              <div className="modal-header">
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <Sparkles size={15} style={{ color: "var(--accent)" }} />
+                  <h3>Create New Session</h3>
+                  <span className="badge badge-state-running">1M MAX</span>
+                </div>
+                <button
+                  className="btn btn-ghost btn-icon"
+                  onClick={() => setShowNewSessionModal(false)}
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              <div className="modal-body">
+                <div className="field">
+                  <label>Target Agent Type</label>
+                  <div className="runtime-picker-grid">
+                    <button
+                      type="button"
+                      className={`runtime-pick-card ${newSessRuntime === "agy" ? "active" : ""}`}
+                      onClick={() => {
+                        setNewSessRuntime("agy");
+                        setNewSessModel("");
+                        setNewSessEffort("");
+                      }}
+                    >
+                      <div className="runtime-pick-top">
+                        <span className="badge badge-agy">AGY</span>
+                        <strong>Antigravity</strong>
+                      </div>
+                      <span className="runtime-pick-sub">
+                        Gemini Neon / Helium / Carbon / Claude · 1M context
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`runtime-pick-card ${newSessRuntime === "claude" ? "active" : ""}`}
+                      onClick={() => {
+                        setNewSessRuntime("claude");
+                        setNewSessModel("opus[1m]");
+                        setNewSessEffort("");
+                      }}
+                    >
+                      <div className="runtime-pick-top">
+                        <span className="badge badge-claude">CLAUDE</span>
+                        <strong>Claude Code</strong>
+                      </div>
+                      <span className="runtime-pick-sub">
+                        Opus / Sonnet / Fable · 1M max context enforced
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <div className="field">
+                    <label>Session Name (optional — auto-names from 1st prompt)</label>
+                    <input
+                      className="input"
+                      autoFocus
+                      placeholder="e.g. Podman Migration, Reflex Lab"
+                      value={newSessLabel}
+                      onChange={(e) => setNewSessLabel(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !newSessFirstPrompt.trim()) {
+                          e.preventDefault();
+                          void handleCreateNewSession();
+                        }
+                      }}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Starting Group (drag anywhere later)</label>
+                    <select
+                      className="select"
+                      value={newSessGroupId}
+                      onChange={(e) => setNewSessGroupId(e.target.value)}
+                    >
+                      {orderedGroups.map((g) => (
+                        <option key={g.group_id} value={g.group_id}>
+                          {g.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <div className="field">
+                    <label>Model (1M Max Context Enforced)</label>
+                    <select
+                      className="select"
+                      value={newSessModel}
+                      onChange={(e) => setNewSessModel(e.target.value)}
+                    >
+                      <option value="">
+                        {newSessRuntime === "claude"
+                          ? "Claude Default (1M Max)"
+                          : "Antigravity Default (1M Max)"}
+                      </option>
+                      {familyList.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.provider} · {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Reasoning Mode</label>
+                    <select
+                      className="select"
+                      value={newSessEffort}
+                      onChange={(e) => setNewSessEffort(e.target.value)}
+                    >
+                      <option value="">Default</option>
+                      {effortList.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {lvl.charAt(0).toUpperCase() + lvl.slice(1)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="field-row">
+                  <div className="field">
+                    <label>Working Directory (cwd)</label>
+                    <input
+                      className="input"
+                      style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
+                      value={newSessCwd}
+                      onChange={(e) => setNewSessCwd(e.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>NATS Agent ID (optional — auto-joins #general)</label>
+                    <input
+                      className="input"
+                      style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}
+                      placeholder="e.g. gemini_2, claude_infra"
+                      value={newSessAgentId}
+                      onChange={(e) => setNewSessAgentId(e.target.value)}
+                    />
+                  </div>
+                </div>
+
+                <div className="field">
+                  <label>Opening Prompt (optional — leave blank to open empty chat)</label>
+                  <textarea
+                    className="input"
+                    rows={3}
+                    style={{ resize: "vertical", lineHeight: 1.45 }}
+                    placeholder="Optional first message to send immediately upon creating..."
+                    value={newSessFirstPrompt}
+                    onChange={(e) => setNewSessFirstPrompt(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div className="modal-footer">
+                <button className="btn" onClick={() => setShowNewSessionModal(false)}>
+                  Cancel
+                </button>
+                <button
+                  className="btn btn-primary"
+                  disabled={newSessCreating}
+                  onClick={() => void handleCreateNewSession()}
+                >
+                  <Plus size={13} />
+                  {newSessCreating
+                    ? "Creating..."
+                    : newSessFirstPrompt.trim()
+                    ? "Create & Send"
+                    : "Create Session"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* New Group Modal */}
       {showGroupModal && (

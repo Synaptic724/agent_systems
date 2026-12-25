@@ -147,25 +147,23 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
         cid = res.get("conversation_id") or ""
         resp_text = res.get("response") or ""
         status = str(res.get("status") or "")
-        stats = {}
+        stats: dict[str, Any] = {}
         usage = res.get("usage")
         if isinstance(usage, dict):
+            # agy result.usage reports cumulative session lifetime totals, not single-turn usage.
+            # Preserve under explicit cumulative keys; per-turn stats are populated in stream_turn.
             in_tok = int(usage.get("input_tokens") or 0)
             cache_tok = int(usage.get("cache_read_tokens") or 0)
             out_tok = int(usage.get("output_tokens") or 0)
             think_tok = int(usage.get("thinking_tokens") or 0)
-            ctx_used = in_tok + cache_tok
-            tot_tok = int(usage.get("total_tokens") or (ctx_used + out_tok))
-            if tot_tok or ctx_used:
-                stats["input_tokens"] = in_tok
-                stats["cache_read_tokens"] = cache_tok
-                stats["context_used"] = ctx_used
-                stats["output_tokens"] = out_tok
+            tot_tok = int(usage.get("total_tokens") or (in_tok + cache_tok + out_tok))
+            if tot_tok:
+                stats["session_cumulative_tokens"] = tot_tok
+            if think_tok:
                 stats["thinking_tokens"] = think_tok
-                stats["total_tokens"] = tot_tok
         dur = res.get("duration_seconds")
         if isinstance(dur, (int, float)) and dur > 0:
-            stats["duration_seconds"] = round(float(dur), 2)
+            stats["session_cumulative_seconds"] = round(float(dur), 2)
         if status and status.upper() not in ("SUCCESS", "OK"):
             err_txt = str(res.get("error") or resp_text or f"agy status: {status}")
             events.append({"type": "error", "error": err_txt, "stats": stats})
@@ -390,6 +388,7 @@ class SessionBridge:
         emitted_error = False
         final_text_parts: list[str] = []
         final_stats: dict[str, Any] = {}
+        resolved_sid = session_id
         t_start = asyncio.get_running_loop().time()
 
         try:
@@ -402,6 +401,16 @@ class SessionBridge:
                 for ev in _extract_stream_events(runtime, decoded):
                     if isinstance(ev.get("stats"), dict) and ev["stats"]:
                         final_stats.update(ev["stats"])
+                    if ev.get("type") in ("session", "result") and isinstance(ev.get("session_id"), str) and ev["session_id"]:
+                        new_sid = str(ev["session_id"]).strip()
+                        if new_sid and new_sid != resolved_sid:
+                            old_sid = resolved_sid
+                            resolved_sid = new_sid
+                            run.session_id = new_sid
+                            async with self._lock:
+                                if self._active.get(old_sid) is run:
+                                    del self._active[old_sid]
+                                self._active[new_sid] = run
                     if ev.get("type") == "error":
                         emitted_error = True
                     elif ev.get("type") == "delta" and ev.get("text"):
@@ -422,16 +431,31 @@ class SessionBridge:
                     yield ev
             await proc.wait()
             await stderr_task
-            if "duration_seconds" not in final_stats:
-                final_stats["duration_seconds"] = round(
-                    max(0.0, asyncio.get_running_loop().time() - t_start), 2
+            turn_elapsed = round(max(0.0, asyncio.get_running_loop().time() - t_start), 2)
+            if runtime == "agy":
+                # Always report actual single-turn wall-clock duration and latest-step token telemetry
+                final_stats["duration_seconds"] = turn_elapsed
+                ctx = await asyncio.to_thread(
+                    discover_sessions.read_session_context, "agy", resolved_sid
                 )
+                if ctx.get("available"):
+                    in_tok = int(ctx.get("input_tokens") or 0)
+                    cache_tok = int(ctx.get("cache_read_tokens") or 0)
+                    out_tok = int(ctx.get("output_tokens") or 0)
+                    ctx_used = in_tok + cache_tok
+                    final_stats["input_tokens"] = in_tok
+                    final_stats["cache_read_tokens"] = cache_tok
+                    final_stats["context_used"] = ctx_used
+                    final_stats["output_tokens"] = out_tok
+                    final_stats["total_tokens"] = ctx_used + out_tok
+            elif "duration_seconds" not in final_stats:
+                final_stats["duration_seconds"] = turn_elapsed
             if proc.returncode != 0 and not run.stopped and not emitted_error:
                 err_msg = "\n".join(stderr_chunks[-10:]).strip() or f"Process exited with code {proc.returncode}"
                 yield {"type": "error", "error": err_msg, "exit_code": proc.returncode}
             yield {
                 "type": "done",
-                "session_id": session_id,
+                "session_id": resolved_sid,
                 "exit_code": proc.returncode,
                 "stopped": run.stopped,
                 "text": "".join(final_text_parts),
@@ -443,3 +467,5 @@ class SessionBridge:
             async with self._lock:
                 if self._active.get(session_id) is run:
                     del self._active[session_id]
+                if self._active.get(resolved_sid) is run:
+                    del self._active[resolved_sid]

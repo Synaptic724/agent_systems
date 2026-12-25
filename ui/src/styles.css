@@ -753,6 +753,26 @@ textarea {
   min-width: 0;
 }
 
+.pane-title-editable {
+  cursor: text;
+  border-radius: 4px;
+  padding: 1px 4px;
+  margin-left: -4px;
+}
+
+.pane-title-editable:hover {
+  background: var(--bg-subtle);
+}
+
+.pane-title-input {
+  font-weight: 600;
+  font-size: 14.5px;
+  padding: 2px 7px;
+  height: 26px;
+  min-width: 140px;
+  max-width: 280px;
+}
+
 .pane-status-badge {
   min-width: 66px;
   justify-content: center;
@@ -3016,4 +3036,50 @@ textarea {
   background: var(--accent-soft);
   border-color: var(--accent);
   font-weight: 600;
+}
+
+/* Create New Session Modal: Target Runtime Picker */
+.runtime-picker-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.runtime-pick-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
+}
+
+.runtime-pick-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.runtime-pick-card.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+.runtime-pick-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+}
+
+.runtime-pick-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.35;
 }

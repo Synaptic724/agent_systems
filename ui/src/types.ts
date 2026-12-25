@@ -305,11 +305,22 @@ export interface HubMessage {
 }
 
 export interface StreamTurnEvent {
-  type: "turn_created" | "started" | "session" | "delta" | "tool" | "result" | "error" | "busy" | "done";
+  type:
+    | "turn_created"
+    | "started"
+    | "session"
+    | "session_rebound"
+    | "delta"
+    | "tool"
+    | "result"
+    | "error"
+    | "busy"
+    | "done";
   text?: string;
   name?: string;
   status?: string;
   session_id?: string;
+  old_session_id?: string;
   turn_id?: string;
   stats?: TurnStats;
   error?: string;

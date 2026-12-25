@@ -545,23 +545,56 @@ async def api_list_sessions() -> dict[str, Any]:
     return {"ok": True, "sessions": enriched}
 
 
+def _is_placeholder_label(label: str, runtime: str, session_id: str) -> bool:
+    """Return True when ``label`` is blank or an auto-generated placeholder."""
+    clean = label.strip().lower()
+    if not clean:
+        return True
+    if clean in ("new antigravity chat", "new claude chat", "new chat", "untitled chat"):
+        return True
+    return clean == f"{runtime}-{session_id[:8]}".lower()
+
+
 @app.post("/api/sessions/bind")
 async def api_bind_session(req: SessionBindRequest) -> dict[str, Any]:
     sid = req.session_id.strip()
     if req.spawn_new or not sid:
         sid = str(uuid.uuid4())
+    resolved_model, resolved_effort = bridge._ensure_max_context_model(
+        req.runtime, req.model, req.effort
+    )
+    target_group = (req.group_id or "").strip() or ("unsorted" if req.spawn_new else "default")
+    default_label = (
+        f"New {'Claude' if req.runtime == 'claude' else 'Antigravity'} Chat"
+        if req.spawn_new
+        else f"{req.runtime}-{sid[:8]}"
+    )
+    clean_label = req.label.strip() or default_label
+    clean_agent_id = req.agent_id.strip()
     row = await asyncio.to_thread(
         store.bind_ui_session,
         session_id=sid,
         runtime=req.runtime,
-        group_id=req.group_id,
-        label=req.label.strip() or f"{req.runtime}-{sid[:8]}",
+        group_id=target_group,
+        label=clean_label,
         cwd=req.cwd.strip(),
-        agent_id=req.agent_id.strip(),
-        model=req.model.strip(),
-        effort=req.effort.strip(),
+        agent_id=clean_agent_id,
+        model=resolved_model,
+        effort=resolved_effort,
         desired_state="running",
     )
+    if req.spawn_new and clean_agent_id:
+        try:
+            await asyncio.to_thread(
+                store.register_agent,
+                agent_id=clean_agent_id,
+                display_name=clean_label,
+                runtime=req.runtime,
+                role="session-worker",
+            )
+            await asyncio.to_thread(store.join_room, "general", clean_agent_id)
+        except Exception:
+            pass
     return {"ok": True, "session": row, "is_new": req.spawn_new}
 
 
@@ -718,9 +751,27 @@ async def api_session_turn(session_id: str, req: TurnRequest) -> StreamingRespon
     effort = str(binding.get("effort") or "")
     turn_id = str(uuid.uuid4())
 
-    # If the bound session does not yet exist on disk, auto-switch to spawn/new mode
+    # If the bound session does not yet exist on disk, auto-switch to spawn/new mode for both runtimes
     has_disk = bool(await asyncio.to_thread(discover_sessions.read_transcript, runtime, session_id, 1))
-    is_new = req.is_new or (not has_disk and runtime == "claude")
+    is_new = req.is_new or (not has_disk)
+
+    # Auto-title unnamed newly created chats cleanly from the first prompt
+    if is_new and clean_prompt and _is_placeholder_label(label, runtime, session_id):
+        auto_title = " ".join(clean_prompt.splitlines()[0].split())[:52]
+        if auto_title:
+            label = auto_title
+            await asyncio.to_thread(
+                store.bind_ui_session,
+                session_id=session_id,
+                runtime=runtime,
+                group_id=str(binding["group_id"]) if binding.get("group_id") else None,
+                label=auto_title,
+                cwd=cwd,
+                agent_id=agent_id,
+                model=model,
+                effort=effort,
+                desired_state=str(binding.get("desired_state", "running")),
+            )
 
     await asyncio.to_thread(
         store.record_ui_turn,
@@ -761,8 +812,13 @@ async def api_session_turn(session_id: str, req: TurnRequest) -> StreamingRespon
                 tname = str(ev["name"])
                 if tname not in tools_used:
                     tools_used.append(tname)
-            elif etype == "session" and isinstance(ev.get("session_id"), str) and ev["session_id"]:
-                resolved_sid = ev["session_id"]
+            elif etype in ("session", "result") and isinstance(ev.get("session_id"), str) and ev["session_id"]:
+                candidate_sid = str(ev["session_id"]).strip()
+                if candidate_sid and candidate_sid != resolved_sid:
+                    prev_sid = resolved_sid
+                    await asyncio.to_thread(store.rekey_ui_session, prev_sid, candidate_sid)
+                    resolved_sid = candidate_sid
+                    yield f"data: {json.dumps({'type': 'session_rebound', 'old_session_id': prev_sid, 'session_id': resolved_sid})}\n\n"
             elif etype == "error":
                 final_status = "error"
                 error_text = str(ev.get("error") or error_text)
@@ -771,7 +827,7 @@ async def api_session_turn(session_id: str, req: TurnRequest) -> StreamingRespon
 
             yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
             if etype in ("started", "result", "error", "done"):
-                asyncio.create_task(_publish_session_event_best_effort(session_id, ev))
+                asyncio.create_task(_publish_session_event_best_effort(resolved_sid, ev))
 
         await asyncio.to_thread(
             store.record_ui_turn,

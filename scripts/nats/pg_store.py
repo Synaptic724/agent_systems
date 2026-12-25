@@ -189,7 +189,9 @@ CREATE TABLE IF NOT EXISTS agent_command.macros (
 );
 
 INSERT INTO agent_command.groups (group_id, name, color, sort_order)
-VALUES ('default', 'Workspace', '#d97757', 0)
+VALUES
+    ('unsorted', 'Unsorted Chats', '#7c8496', -10),
+    ('default', 'Workspace', '#d97757', 0)
 ON CONFLICT (group_id) DO NOTHING;
 
 INSERT INTO agent_command.macros (macro_id, name, category, prompt, send_immediately, created_by, sort_order)
@@ -838,8 +840,8 @@ class PgMessageStore:
 
     def delete_ui_group(self, group_id: str) -> bool:
         """Delete a group (sessions bound to it become ungrouped, never deleted)."""
-        if group_id == "default":
-            raise ValueError("The default Workspace group cannot be deleted.")
+        if group_id in ("default", "unsorted"):
+            raise ValueError(f"Built-in group '{group_id}' cannot be deleted.")
         with self._connect() as conn:
             with conn.cursor() as cur:
                 cur.execute(
@@ -904,6 +906,116 @@ class PgMessageStore:
                     (session_id, runtime, group_id or None, label, cwd, agent_id, model, effort, desired_state),
                 )
                 return _format_row(cur.fetchone() or {})
+
+    def rekey_ui_session(
+        self, old_session_id: str, new_session_id: str
+    ) -> Optional[dict[str, object]]:
+        """Atomically migrate a placeholder session binding to its real runtime session ID.
+
+        Updates ``session_bindings``, ``turns``, and ``pinned_messages`` in one
+        transaction so newly spawned Antigravity conversations seamlessly keep
+        their label, group, model, effort, and Turn-1 history once ``agy`` emits
+        its real ``conversation_id``.
+
+        Args:
+            old_session_id: Existing placeholder or previous session ID.
+            new_session_id: Real runtime-assigned session ID.
+
+        Returns:
+            Updated session binding row, or ``None`` if ``old_session_id`` was not found.
+        """
+        old_id = old_session_id.strip()
+        new_id = new_session_id.strip()
+        if not old_id or not new_id:
+            return None
+        if old_id == new_id:
+            return self.get_ui_session(old_id)
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM agent_command.session_bindings WHERE session_id = %s",
+                    (old_id,),
+                )
+                old_row = cur.fetchone()
+                if old_row is None:
+                    return self.get_ui_session(new_id)
+
+                cur.execute(
+                    "SELECT session_id FROM agent_command.session_bindings WHERE session_id = %s",
+                    (new_id,),
+                )
+                target_exists = cur.fetchone() is not None
+
+                if target_exists:
+                    cur.execute(
+                        """
+                        UPDATE agent_command.session_bindings
+                        SET
+                            group_id = COALESCE(%s, group_id),
+                            label = CASE WHEN %s <> '' THEN %s ELSE label END,
+                            cwd = CASE WHEN %s <> '' THEN %s ELSE cwd END,
+                            agent_id = CASE WHEN %s <> '' THEN %s ELSE agent_id END,
+                            model = CASE WHEN %s <> '' THEN %s ELSE model END,
+                            effort = CASE WHEN %s <> '' THEN %s ELSE effort END,
+                            desired_state = %s,
+                            updated_at = now()
+                        WHERE session_id = %s
+                        RETURNING *
+                        """,
+                        (
+                            old_row.get("group_id"),
+                            old_row.get("label", ""),
+                            old_row.get("label", ""),
+                            old_row.get("cwd", ""),
+                            old_row.get("cwd", ""),
+                            old_row.get("agent_id", ""),
+                            old_row.get("agent_id", ""),
+                            old_row.get("model", ""),
+                            old_row.get("model", ""),
+                            old_row.get("effort", ""),
+                            old_row.get("effort", ""),
+                            old_row.get("desired_state", "running"),
+                            new_id,
+                        ),
+                    )
+                    updated = cur.fetchone()
+                    cur.execute(
+                        "DELETE FROM agent_command.session_bindings WHERE session_id = %s",
+                        (old_id,),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE agent_command.session_bindings
+                        SET session_id = %s, updated_at = now()
+                        WHERE session_id = %s
+                        RETURNING *
+                        """,
+                        (new_id, old_id),
+                    )
+                    updated = cur.fetchone()
+
+                cur.execute(
+                    "UPDATE agent_command.turns SET session_id = %s WHERE session_id = %s",
+                    (new_id, old_id),
+                )
+                cur.execute(
+                    """
+                    UPDATE agent_command.pinned_messages
+                    SET session_id = %s
+                    WHERE session_id = %s
+                      AND NOT EXISTS (
+                          SELECT 1 FROM agent_command.pinned_messages p2
+                          WHERE p2.session_id = %s AND p2.turn_key = agent_command.pinned_messages.turn_key
+                      )
+                    """,
+                    (new_id, old_id, new_id),
+                )
+                cur.execute(
+                    "DELETE FROM agent_command.pinned_messages WHERE session_id = %s",
+                    (old_id,),
+                )
+                return _format_row(updated) if updated is not None else None
 
     def set_ui_session_state(self, session_id: str, desired_state: str) -> Optional[dict[str, object]]:
         """Update ``desired_state`` ('running' | 'stopped') for a bound session."""
