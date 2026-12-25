@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ChevronLeft,
   ChevronRight,
@@ -124,9 +125,11 @@ export default function App() {
 
   // Left rail customize & drag-and-drop state
   const [showLeftCustomize, setShowLeftCustomize] = useState(false);
+  const [leftPopoverPos, setLeftPopoverPos] = useState<{ left: number; bottom: number } | null>(null);
   const [leftDragItem, setLeftDragItem] = useState<LeftRailItemId | null>(null);
   const [leftDropItem, setLeftDropItem] = useState<LeftRailItemId | null>(null);
-  const leftCustomizeRef = useRef<HTMLDivElement | null>(null);
+  const leftCustomizeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const leftPopoverElRef = useRef<HTMLDivElement | null>(null);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
@@ -169,13 +172,39 @@ export default function App() {
   useEffect(() => {
     if (!showLeftCustomize) return;
     const onDown = (e: MouseEvent) => {
-      if (leftCustomizeRef.current && !leftCustomizeRef.current.contains(e.target as Node)) {
-        setShowLeftCustomize(false);
+      const target = e.target as Node;
+      if (
+        leftPopoverElRef.current?.contains(target) ||
+        leftCustomizeBtnRef.current?.contains(target)
+      ) {
+        return;
       }
+      setShowLeftCustomize(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowLeftCustomize(false);
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [showLeftCustomize]);
+
+  const toggleLeftCustomize = () => {
+    if (showLeftCustomize) {
+      setShowLeftCustomize(false);
+      return;
+    }
+    const rect = leftCustomizeBtnRef.current?.getBoundingClientRect();
+    const drawerWidth = leftNavOpen ? 204 : 52;
+    setLeftPopoverPos({
+      left: Math.max(drawerWidth + 8, (rect?.right ?? drawerWidth) + 10),
+      bottom: rect ? Math.max(12, window.innerHeight - rect.bottom) : 16,
+    });
+    setShowLeftCustomize(true);
+  };
 
   // Hydrate theme, chat_settings, and rail_config from Postgres
   useEffect(() => {
@@ -368,40 +397,45 @@ export default function App() {
     (id === "messagehub" && view === "messagehub");
 
   const renderLeftCustomizePopover = () =>
-    showLeftCustomize ? (
-      <div
-        className="rail-customize-popover align-left"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="chat-options-header">
-          <span>Customize App Rail</span>
-          <button
-            className="btn btn-sm btn-ghost"
-            style={{ padding: "2px 6px", fontSize: 11 }}
-            onClick={() =>
-              handleRailConfigChange({
-                leftOrder: [...DEFAULT_RAIL_CONFIG.leftOrder],
-                leftHidden: [...DEFAULT_RAIL_CONFIG.leftHidden],
-              })
-            }
+    showLeftCustomize && leftPopoverPos
+      ? createPortal(
+          <div
+            ref={leftPopoverElRef}
+            className="rail-customize-popover rail-customize-floating"
+            style={{ left: leftPopoverPos.left, bottom: leftPopoverPos.bottom }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <RotateCcw size={11} />
-            Reset
-          </button>
-        </div>
-        <div className="rail-customize-hint">Check windows to show · drag icons to reorder</div>
-        {leftOrderedAll.map((id) => (
-          <label className="rail-customize-row" key={id}>
-            <input
-              type="checkbox"
-              checked={!leftHiddenSet.has(id)}
-              onChange={() => toggleLeftItem(id)}
-            />
-            <span className="rail-customize-name">{LEFT_META[id].label}</span>
-          </label>
-        ))}
-      </div>
-    ) : null;
+            <div className="chat-options-header">
+              <span>Customize App Rail</span>
+              <button
+                className="btn btn-sm btn-ghost"
+                style={{ padding: "2px 6px", fontSize: 11 }}
+                onClick={() =>
+                  handleRailConfigChange({
+                    leftOrder: [...DEFAULT_RAIL_CONFIG.leftOrder],
+                    leftHidden: [...DEFAULT_RAIL_CONFIG.leftHidden],
+                  })
+                }
+              >
+                <RotateCcw size={11} />
+                Reset
+              </button>
+            </div>
+            <div className="rail-customize-hint">Check windows to show · drag icons to reorder</div>
+            {leftOrderedAll.map((id) => (
+              <label className="rail-customize-row" key={id}>
+                <input
+                  type="checkbox"
+                  checked={!leftHiddenSet.has(id)}
+                  onChange={() => toggleLeftItem(id)}
+                />
+                <span className="rail-customize-name">{LEFT_META[id].label}</span>
+              </label>
+            ))}
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
     <div className={`app-shell ${isDesktop ? "is-desktop" : ""}`}>
@@ -475,8 +509,7 @@ export default function App() {
             </div>
 
             {/* Bottom-Left: Theme + Settings + Customize */}
-            <div className="left-nav-footer" ref={leftCustomizeRef}>
-              {renderLeftCustomizePopover()}
+            <div className="left-nav-footer">
               <div className="left-nav-theme-row" role="group" aria-label="Theme">
                 <button
                   className={`left-theme-pill ${themeMode === "system" ? "active" : ""}`}
@@ -512,8 +545,9 @@ export default function App() {
                   </span>
                 </button>
                 <button
+                  ref={leftCustomizeBtnRef}
                   className={`btn btn-ghost btn-icon ${showLeftCustomize ? "active" : ""}`}
-                  onClick={() => setShowLeftCustomize((v) => !v)}
+                  onClick={toggleLeftCustomize}
                   title="Customize left rail icons"
                 >
                   <SlidersHorizontal size={14} />
@@ -580,11 +614,11 @@ export default function App() {
               })}
             </div>
 
-            <div className="rail-footer-stack" ref={leftCustomizeRef}>
-              {renderLeftCustomizePopover()}
+            <div className="rail-footer-stack">
               <button
+                ref={leftCustomizeBtnRef}
                 className={`rail-icon-btn ${showLeftCustomize ? "active" : ""}`}
-                onClick={() => setShowLeftCustomize((v) => !v)}
+                onClick={toggleLeftCustomize}
                 title="Customize left rail icons"
               >
                 <SlidersHorizontal size={14} />
@@ -658,6 +692,8 @@ export default function App() {
           onRefreshAll={triggerRefresh}
         />
       </div>
+
+      {renderLeftCustomizePopover()}
 
       {showSettingsModal && (
         <SettingsModal

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Activity,
   ChevronLeft,
@@ -65,20 +66,55 @@ export function RightStatusSidebar({
   const [groups, setGroups] = useState<UiGroup[]>([]);
   const [loginHint, setLoginHint] = useState("");
   const [showCustomize, setShowCustomize] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ right: number; top?: number; bottom?: number } | null>(null);
   const [dragItem, setDragItem] = useState<RightRailItemId | null>(null);
   const [dropItem, setDropItem] = useState<RightRailItemId | null>(null);
-  const customizeRef = useRef<HTMLDivElement | null>(null);
+  const customizeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const popoverElRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!showCustomize) return;
     const onDown = (e: MouseEvent) => {
-      if (customizeRef.current && !customizeRef.current.contains(e.target as Node)) {
-        setShowCustomize(false);
+      const target = e.target as Node;
+      if (
+        popoverElRef.current?.contains(target) ||
+        customizeBtnRef.current?.contains(target)
+      ) {
+        return;
       }
+      setShowCustomize(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowCustomize(false);
     };
     document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
   }, [showCustomize]);
+
+  const toggleCustomize = () => {
+    if (showCustomize) {
+      setShowCustomize(false);
+      return;
+    }
+    const rect = customizeBtnRef.current?.getBoundingClientRect();
+    const sidebarWidth = open ? 294 : 52;
+    if (open) {
+      setPopoverPos({
+        right: sidebarWidth + 8,
+        top: rect ? Math.max(12, rect.top) : 14,
+      });
+    } else {
+      setPopoverPos({
+        right: sidebarWidth + 8,
+        bottom: rect ? Math.max(12, window.innerHeight - rect.bottom) : 16,
+      });
+    }
+    setShowCustomize(true);
+  };
 
   const loadStatusData = useCallback(async () => {
     try {
@@ -172,35 +208,44 @@ export function RightStatusSidebar({
   };
 
   const renderCustomizePopover = () =>
-    showCustomize ? (
-      <div
-        className="rail-customize-popover align-right"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="chat-options-header">
-          <span>Customize Status Rail</span>
-          <button
-            className="btn btn-sm btn-ghost"
-            style={{ padding: "2px 6px", fontSize: 11 }}
-            onClick={onResetRightRail}
+    showCustomize && popoverPos
+      ? createPortal(
+          <div
+            ref={popoverElRef}
+            className="rail-customize-popover rail-customize-floating"
+            style={{
+              right: popoverPos.right,
+              ...(popoverPos.top !== undefined ? { top: popoverPos.top } : {}),
+              ...(popoverPos.bottom !== undefined ? { bottom: popoverPos.bottom } : {}),
+            }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <RotateCcw size={11} />
-            Reset
-          </button>
-        </div>
-        <div className="rail-customize-hint">Check widgets to show · drag icons or cards to reorder</div>
-        {orderedAll.map((id) => (
-          <label className="rail-customize-row" key={id}>
-            <input
-              type="checkbox"
-              checked={!hiddenSet.has(id)}
-              onChange={() => toggleItemVisible(id)}
-            />
-            <span className="rail-customize-name">{RIGHT_META[id].label}</span>
-          </label>
-        ))}
-      </div>
-    ) : null;
+            <div className="chat-options-header">
+              <span>Customize Status Rail</span>
+              <button
+                className="btn btn-sm btn-ghost"
+                style={{ padding: "2px 6px", fontSize: 11 }}
+                onClick={onResetRightRail}
+              >
+                <RotateCcw size={11} />
+                Reset
+              </button>
+            </div>
+            <div className="rail-customize-hint">Check widgets to show · drag icons or cards to reorder</div>
+            {orderedAll.map((id) => (
+              <label className="rail-customize-row" key={id}>
+                <input
+                  type="checkbox"
+                  checked={!hiddenSet.has(id)}
+                  onChange={() => toggleItemVisible(id)}
+                />
+                <span className="rail-customize-name">{RIGHT_META[id].label}</span>
+              </label>
+            ))}
+          </div>,
+          document.body
+        )
+      : null;
 
   if (!open) {
     return (
@@ -263,10 +308,11 @@ export function RightStatusSidebar({
           })}
         </div>
 
-        <div className="rail-footer-stack" ref={customizeRef}>
+        <div className="rail-footer-stack">
           <button
+            ref={customizeBtnRef}
             className={`rail-icon-btn ${showCustomize ? "active" : ""}`}
-            onClick={() => setShowCustomize((v) => !v)}
+            onClick={toggleCustomize}
             title="Customize right status bar"
           >
             <SlidersHorizontal size={14} />
@@ -510,13 +556,11 @@ export function RightStatusSidebar({
           <Activity size={13} style={{ color: "var(--accent)" }} />
           <span style={{ fontWeight: 600, fontSize: 12.5 }}>Status</span>
         </div>
-        <div
-          style={{ display: "flex", alignItems: "center", gap: 2, position: "relative" }}
-          ref={customizeRef}
-        >
+        <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
           <button
+            ref={customizeBtnRef}
             className={`btn btn-ghost btn-icon ${showCustomize ? "active" : ""}`}
-            onClick={() => setShowCustomize((v) => !v)}
+            onClick={toggleCustomize}
             title="Customize right status bar"
           >
             <SlidersHorizontal size={12} />
