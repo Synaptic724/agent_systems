@@ -12,5 +12,6 @@ contextBridge.exposeInMainWorld("agentCommandDesktop", {
     return () => ipcRenderer.removeListener("desktop:zoom-changed", listener);
   },
   toggleDevTools: () => ipcRenderer.invoke("desktop:toggle-devtools"),
+  restartBackend: () => ipcRenderer.invoke("desktop:restart-backend"),
   quit: () => ipcRenderer.invoke("desktop:quit"),
 });

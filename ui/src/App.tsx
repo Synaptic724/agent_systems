@@ -7,6 +7,8 @@ import {
   MessageSquare,
   RefreshCw,
   RotateCcw,
+  RotateCw,
+  ServerCog,
   Settings,
   SlidersHorizontal,
   Terminal,
@@ -40,6 +42,7 @@ declare global {
       openMessageHub: () => Promise<{ ok: boolean }>;
       setNativeTheme: (mode: ThemeMode) => Promise<{ ok: boolean }>;
       toggleDevTools?: () => Promise<{ ok: boolean }>;
+      restartBackend?: () => Promise<{ ok: boolean; restarting?: boolean }>;
       setZoomFactor?: (factor: number) => Promise<{ ok: boolean; factor: number }>;
       getZoomFactor?: () => Promise<{ ok: boolean; factor: number }>;
       onZoomChanged?: (cb: (factor: number) => void) => () => void;
@@ -140,6 +143,49 @@ export default function App() {
   );
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showProviderSettingsModal, setShowProviderSettingsModal] = useState(false);
+  const [restartingBackend, setRestartingBackend] = useState(false);
+
+  const handleRestartBackend = async () => {
+    if (restartingBackend) return;
+    setRestartingBackend(true);
+    let oldPid: number | undefined;
+    try {
+      const h = await api.health();
+      oldPid = (h as HealthResponse & { pid?: number }).pid;
+    } catch {
+      // backend may already be down
+    }
+    try {
+      if (window.agentCommandDesktop?.restartBackend) {
+        await window.agentCommandDesktop.restartBackend();
+      } else {
+        const res = await api.restartBackend();
+        if (res.old_pid) oldPid = res.old_pid;
+      }
+    } catch {
+      // connection may close while restarting
+    }
+    // Wait briefly for the old process to exit, then poll /api/health until the new PID responds
+    const startedAt = Date.now();
+    const poll = async () => {
+      await new Promise((r) => setTimeout(r, 1400));
+      while (Date.now() - startedAt < 20000) {
+        try {
+          const h = (await api.health()) as HealthResponse & { pid?: number };
+          if (h && (!oldPid || !h.pid || h.pid !== oldPid || Date.now() - startedAt > 3500)) {
+            window.location.reload();
+            return;
+          }
+        } catch {
+          // still restarting
+        }
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      setRestartingBackend(false);
+      window.location.reload();
+    };
+    void poll();
+  };
   const [zoomFactor, setZoomFactor] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem("agentcommand.zoom") || "1");
     return Number.isFinite(saved) && saved >= 0.25 && saved <= 5.0 ? saved : 1.0;
@@ -664,6 +710,29 @@ export default function App() {
                   <span>Settings</span>
                 </span>
               </button>
+              <button
+                className="left-nav-btn"
+                style={{ opacity: 0.82 }}
+                disabled={restartingBackend}
+                onClick={() => void handleRestartBackend()}
+                title="Restart Python 3.14.11t backend on port 8765 and reload UI automatically"
+              >
+                <span className="left-nav-btn-left">
+                  <ServerCog size={15} className={restartingBackend ? "spin-icon" : ""} />
+                  <span>{restartingBackend ? "Restarting…" : "Restart Backend"}</span>
+                </span>
+              </button>
+              <button
+                className="left-nav-btn"
+                style={{ opacity: 0.82 }}
+                onClick={() => window.location.reload()}
+                title="Reload UI window (Ctrl+R)"
+              >
+                <span className="left-nav-btn-left">
+                  <RotateCw size={14} />
+                  <span>Reload UI</span>
+                </span>
+              </button>
             </div>
           </nav>
         ) : (
@@ -745,6 +814,23 @@ export default function App() {
                 title="Settings (Theme, Font, Message History Filter, Alerts)"
               >
                 <Settings size={15} />
+              </button>
+              <button
+                className="rail-icon-btn"
+                style={{ opacity: 0.82 }}
+                disabled={restartingBackend}
+                onClick={() => void handleRestartBackend()}
+                title={restartingBackend ? "Restarting backend…" : "Restart Backend (Python 3.14.11t) & Reload"}
+              >
+                <ServerCog size={15} className={restartingBackend ? "spin-icon" : ""} />
+              </button>
+              <button
+                className="rail-icon-btn"
+                style={{ opacity: 0.82 }}
+                onClick={() => window.location.reload()}
+                title="Reload UI (Ctrl+R)"
+              >
+                <RotateCw size={14} />
               </button>
             </div>
           </nav>

@@ -1,4 +1,12 @@
+param(
+    [int]$DelayMs = 0
+)
+
 $ErrorActionPreference = 'SilentlyContinue'
+
+if ($DelayMs -gt 0) {
+    Start-Sleep -Milliseconds $DelayMs
+}
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $serverScript = Join-Path $repoRoot 'scripts\nats\ui_server.py'

@@ -312,6 +312,21 @@ ipcMain.handle("desktop:get-zoom", (event) => {
   return { ok: true, factor };
 });
 
+ipcMain.handle("desktop:restart-backend", () => {
+  const script = path.join(REPO_ROOT, "scripts", "nats", "restart_backend.ps1");
+  spawn(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script],
+    {
+      cwd: REPO_ROOT,
+      detached: true,
+      windowsHide: true,
+      stdio: "ignore",
+    }
+  ).unref();
+  return { ok: true, restarting: true };
+});
+
 ipcMain.handle("desktop:quit", () => {
   app.quit();
   return { ok: true };

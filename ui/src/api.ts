@@ -39,6 +39,12 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   health: () => jsonFetch<HealthResponse>("/api/health"),
 
+  restartBackend: () =>
+    jsonFetch<{ ok: boolean; restarting?: boolean; old_pid?: number }>(
+      "/api/system/restart-backend",
+      { method: "POST" }
+    ),
+
   listModels: (refresh = false) =>
     jsonFetch<ModelsCatalog>(`/api/models${refresh ? "?refresh=true" : ""}`),
 

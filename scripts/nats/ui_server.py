@@ -257,6 +257,7 @@ async def api_health() -> dict[str, Any]:
     gil_fn = getattr(sys, "_is_gil_enabled", None)
     return {
         "ok": bool(pg_health.get("connected")) and nats_ok,
+        "pid": os.getpid(),
         "python": {
             "version": sys.version.split()[0],
             "free_threaded": bool(callable(gil_fn) and not gil_fn()),
@@ -270,6 +271,39 @@ async def api_health() -> dict[str, Any]:
         },
         "active_turns": bridge.active_session_ids(),
     }
+
+
+@app.post("/api/system/restart-backend")
+async def api_restart_backend() -> dict[str, Any]:
+    """Launch detached ``restart_backend.ps1`` to replace this backend cleanly on port 8765."""
+    if os.name != "nt":
+        raise HTTPException(status_code=501, detail="Auto-restart helper is Windows-only.")
+    script = REPO_ROOT / "scripts" / "nats" / "restart_backend.ps1"
+    if not script.is_file():
+        raise HTTPException(status_code=404, detail="restart_backend.ps1 not found.")
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+        subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+    )
+    subprocess.Popen(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(script),
+            "-DelayMs",
+            "600",
+        ],
+        cwd=str(REPO_ROOT),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=flags,
+    )
+    return {"ok": True, "restarting": True, "old_pid": os.getpid()}
 
 
 @app.get("/api/preferences")
