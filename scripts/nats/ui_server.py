@@ -291,13 +291,16 @@ async def api_restart_backend() -> dict[str, Any]:
     script = REPO_ROOT / "scripts" / "nats" / "restart_backend.ps1"
     if not script.is_file():
         raise HTTPException(status_code=404, detail="restart_backend.ps1 not found.")
-    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+    # NOTE: Do NOT use DETACHED_PROCESS with Windows PowerShell 5.1 — it silently
+    # exits 0 without executing -File. CREATE_NO_WINDOW keeps it hidden and working.
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
         subprocess, "CREATE_NEW_PROCESS_GROUP", 0
     )
     subprocess.Popen(
         [
             "powershell.exe",
             "-NoProfile",
+            "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-WindowStyle",

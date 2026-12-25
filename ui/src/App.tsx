@@ -292,15 +292,20 @@ export default function App() {
     } catch {
       // backend may already be down
     }
+    let triggeredViaApi = false;
     try {
-      if (window.agentCommandDesktop?.restartBackend) {
-        await window.agentCommandDesktop.restartBackend();
-      } else {
-        const res = await api.restartBackend();
-        if (res.old_pid) oldPid = res.old_pid;
-      }
+      const res = await api.restartBackend();
+      if (res.old_pid) oldPid = res.old_pid;
+      triggeredViaApi = Boolean(res.ok);
     } catch {
-      // connection may close while restarting
+      // Backend may already be dead — fall back to Electron IPC below
+    }
+    if (!triggeredViaApi && window.agentCommandDesktop?.restartBackend) {
+      try {
+        await window.agentCommandDesktop.restartBackend();
+      } catch {
+        // ignore
+      }
     }
     // Wait briefly for the old process to exit, then poll /api/health until a NEW PID responds
     const startedAt = Date.now();

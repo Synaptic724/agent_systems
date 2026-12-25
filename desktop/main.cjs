@@ -314,16 +314,27 @@ ipcMain.handle("desktop:get-zoom", (event) => {
 
 ipcMain.handle("desktop:restart-backend", () => {
   const script = path.join(REPO_ROOT, "scripts", "nats", "restart_backend.ps1");
+  // Do NOT set detached: true on Windows PowerShell 5.1 — libuv maps detached to
+  // DETACHED_PROCESS, which causes powershell.exe to exit 0 without running -File.
   spawn(
     "powershell.exe",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", script],
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-WindowStyle",
+      "Hidden",
+      "-File",
+      script,
+    ],
     {
       cwd: REPO_ROOT,
-      detached: true,
+      detached: false,
       windowsHide: true,
       stdio: "ignore",
     }
-  ).unref();
+  );
   return { ok: true, restarting: true };
 });
 
