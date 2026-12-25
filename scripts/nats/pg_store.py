@@ -9,9 +9,8 @@
 
 Reads credentials from the OS vault via ``creds.get_postgres_password`` and
 opens short-lived connections cleanly with explicit context managers. Uses
-pure-Python ``pg8000`` by default (free-threaded Python 3.14t compatible,
-``GIL_ENABLED=False``) with automatic fallback to ``psycopg`` if only
-``psycopg`` is installed. Never logs or returns passwords.
+pure-Python ``pg8000`` natively on free-threaded Python 3.14t (``GIL=0``).
+Never logs or returns passwords.
 """
 
 from __future__ import annotations
@@ -22,38 +21,18 @@ import json
 import os
 from typing import Any, Optional
 
+import pg8000.dbapi as _pg8000_dbapi
+
 import creds
 
-try:
-    import pg8000.dbapi as _pg8000_dbapi
 
-    _HAS_PG8000 = True
-except ImportError:
-    _pg8000_dbapi = None  # type: ignore[assignment]
-    _HAS_PG8000 = False
+class Jsonb:
+    """JSONB parameter wrapper for ``pg8000``."""
 
-if not _HAS_PG8000:
-    import psycopg
-    from psycopg.rows import dict_row
-    from psycopg.types.json import Jsonb as _PsycopgJsonb
-else:
-    psycopg = None  # type: ignore[assignment]
-    dict_row = None  # type: ignore[assignment]
-    _PsycopgJsonb = None
+    __slots__ = ("obj",)
 
-
-if _HAS_PG8000:
-
-    class Jsonb:  # type: ignore[no-redef]
-        """Driver-agnostic JSONB parameter wrapper for ``pg8000``."""
-
-        __slots__ = ("obj",)
-
-        def __init__(self, obj: Any) -> None:
-            self.obj = obj
-
-else:
-    Jsonb = _PsycopgJsonb  # type: ignore[misc,assignment]
+    def __init__(self, obj: Any) -> None:
+        self.obj = obj
 
 
 class _Pg8000DictCursor:
@@ -382,27 +361,17 @@ class PgMessageStore:
     def __init__(self, config: Optional[PgConfig] = None) -> None:
         self.config = config or PgConfig.from_env()
 
-    def _connect(self) -> Any:
+    def _connect(self) -> _Pg8000CompatConn:
         password = creds.get_postgres_password()
-        if _HAS_PG8000:
-            raw = _pg8000_dbapi.connect(
-                host=self.config.host,
-                port=self.config.port,
-                database=self.config.dbname,
-                user=self.config.user,
-                password=password,
-                timeout=self.config.connect_timeout,
-            )
-            return _Pg8000CompatConn(raw)
-        return psycopg.connect(
+        raw = _pg8000_dbapi.connect(
             host=self.config.host,
             port=self.config.port,
-            dbname=self.config.dbname,
+            database=self.config.dbname,
             user=self.config.user,
             password=password,
-            connect_timeout=self.config.connect_timeout,
-            row_factory=dict_row,
+            timeout=self.config.connect_timeout,
         )
+        return _Pg8000CompatConn(raw)
 
     def ensure_schema(self) -> None:
         """Idempotently create/migrate all tables, indexes, and the #general room."""

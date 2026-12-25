@@ -18,6 +18,7 @@ if (-not (Test-Path $uv)) {
     $uv = 'uv'
 }
 
+$env:PYTHON_GIL = '0'
 Start-Process -FilePath $uv `
     -ArgumentList @(
         'run',
