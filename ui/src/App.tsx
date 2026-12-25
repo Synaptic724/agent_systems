@@ -625,7 +625,7 @@ export default function App() {
                 className="left-nav-btn"
                 style={{ opacity: 0.88 }}
                 onClick={() => setShowSettingsModal(true)}
-                title="AgentCommand Settings (Theme, Font, Age Filters, Alerts)"
+                title="AgentCommand Settings (Theme, Font, Message History Filter, Alerts)"
               >
                 <span className="left-nav-btn-left">
                   <Settings size={15} />
@@ -710,7 +710,7 @@ export default function App() {
               <button
                 className="rail-icon-btn"
                 onClick={() => setShowSettingsModal(true)}
-                title="Settings (Theme, Font, Age Filters, Alerts)"
+                title="Settings (Theme, Font, Message History Filter, Alerts)"
               >
                 <Settings size={15} />
               </button>

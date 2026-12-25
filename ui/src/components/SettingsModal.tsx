@@ -110,9 +110,9 @@ export function SettingsModal({
             </div>
           </div>
 
-          {/* Message Age Filters */}
+          {/* Message History Filter */}
           <div className="chat-opt-row">
-            <span className="chat-opt-label">Message Age Filters</span>
+            <span className="chat-opt-label">Message History Filter</span>
             <div className="chat-opt-row-inline">
               <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <input

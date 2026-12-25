@@ -2257,7 +2257,7 @@ export function AgentWatch({
                   <div className="age-filter-banner">
                     <span>
                       {showAllOverride
-                        ? `Showing all ${turns.length} messages (age filters temporarily bypassed)`
+                        ? `Showing all ${turns.length} messages (message history filter temporarily bypassed)`
                         : [
                             hiddenCount > 0
                               ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${chatSettings.hideOlderMinutes}m old)`
@@ -2981,7 +2981,7 @@ export function AgentWatch({
                                 </div>
 
                                 <div className="chat-opt-row">
-                                  <span className="chat-opt-label">Message Age Filters</span>
+                                  <span className="chat-opt-label">Message History Filter</span>
                                   <div className="chat-opt-row-inline">
                                     <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
                                       <input
