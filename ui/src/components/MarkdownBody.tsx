@@ -439,8 +439,10 @@ export const MarkdownBody = React.memo(function MarkdownBody({
       continue;
     }
 
-    // Ordered list (also collects indented continuation lines cleanly)
+    // Ordered list (preserves explicit start number when split by nested bullets)
     if (/^\s*\d+\.\s+/.test(line)) {
+      const startMatch = line.match(/^\s*(\d+)\.\s+/);
+      const startNum = startMatch ? Number(startMatch[1]) : 1;
       const items: Array<{ text: string; indent: number }> = [];
       while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
         const raw = lines[i];
@@ -451,7 +453,7 @@ export const MarkdownBody = React.memo(function MarkdownBody({
       }
       const k = `b-${blockKey++}`;
       blocks.push(
-        <ol className="md-list" key={k}>
+        <ol className="md-list" start={startNum !== 1 ? startNum : undefined} key={k}>
           {items.map((it, li) => (
             <li key={li} style={it.indent > 0 ? { marginLeft: it.indent * 16 } : undefined}>
               {renderInline(it.text, `${k}-ol-${li}`, handleOpenFile, baseCwd)}
