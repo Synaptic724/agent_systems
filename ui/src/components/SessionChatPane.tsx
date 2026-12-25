@@ -14,6 +14,7 @@ import {
   Eye,
   FolderMinus,
   Gauge,
+  History,
   ImagePlus,
   KeyRound,
   ListEnd,
@@ -58,6 +59,9 @@ export interface QueuedTurn {
   text: string;
   attachments: AttachmentItem[];
 }
+
+type HistoryFilterMode = "filtered" | "recent" | "all";
+const RECENT_MESSAGES_COUNT = 5;
 
 interface Props {
   session: BoundSession;
@@ -244,7 +248,7 @@ export function SessionChatPane({
   const [renameDraft, setRenameDraft] = useState("");
   const [copiedId, setCopiedId] = useState(false);
   const [copiedTurnKey, setCopiedTurnKey] = useState("");
-  const [showAllOverride, setShowAllOverride] = useState(false);
+  const [historyMode, setHistoryMode] = useState<HistoryFilterMode>("filtered");
   const [collapsedTurns, setCollapsedTurns] = useState<Record<string, boolean>>({});
   const [pinsExpanded, setPinsExpanded] = useState(true);
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -263,6 +267,8 @@ export function SessionChatPane({
     setShowHeaderMenu(false);
     setRenamingTitle(false);
     setComposerPopover("none");
+    setHistoryMode("filtered");
+    setCollapsedTurns({});
     nearBottomRef.current = true;
     setShowJumpLatest(false);
   }, [sid]);
@@ -324,7 +330,7 @@ export function SessionChatPane({
     if (scrollRef.current && nearBottomRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [turns, sid]);
+  }, [turns, sid, historyMode]);
 
   const handleScrollMessages = () => {
     const el = scrollRef.current;
@@ -440,6 +446,7 @@ export function SessionChatPane({
   const { visibleTurns, hiddenCount, autoCollapsedCount } = useMemo(() => {
     let hidden = 0;
     let collapsedCnt = 0;
+    const recentStartIdx = Math.max(0, turns.length - RECENT_MESSAGES_COUNT);
     const items: Array<{ turn: TranscriptTurn; index: number; key: string; isCollapsed: boolean }> = [];
 
     turns.forEach((t, idx) => {
@@ -447,8 +454,18 @@ export function SessionChatPane({
       const ageMin = turnAgeMinutes(t.timestamp, nowMs);
       const isLive = Boolean(t.streaming);
 
+      if (historyMode === "recent") {
+        if (!isLive && idx < recentStartIdx) {
+          hidden++;
+          return;
+        }
+        const isCollapsed = key in collapsedTurns ? Boolean(collapsedTurns[key]) : false;
+        items.push({ turn: t, index: idx, key, isCollapsed });
+        return;
+      }
+
       if (
-        !showAllOverride &&
+        historyMode === "filtered" &&
         !isLive &&
         chatSettings.hideEnabled &&
         chatSettings.hideOlderMinutes > 0 &&
@@ -460,7 +477,7 @@ export function SessionChatPane({
       }
 
       const defaultCollapsed =
-        !showAllOverride &&
+        historyMode === "filtered" &&
         !isLive &&
         chatSettings.collapseEnabled &&
         chatSettings.collapseOlderMinutes > 0 &&
@@ -474,7 +491,7 @@ export function SessionChatPane({
     });
 
     return { visibleTurns: items, hiddenCount: hidden, autoCollapsedCount: collapsedCnt };
-  }, [turns, sid, nowMs, showAllOverride, chatSettings, collapsedTurns]);
+  }, [turns, sid, nowMs, historyMode, chatSettings, collapsedTurns]);
 
   const searchLower = showSearch ? searchQuery.trim().toLowerCase() : "";
   const displayedTurns = useMemo(() => {
@@ -486,8 +503,22 @@ export function SessionChatPane({
     );
   }, [visibleTurns, searchLower]);
 
+  const recentDisplayCount = Math.min(RECENT_MESSAGES_COUNT, turns.length);
+
+  const handleShowRecentMessages = () => {
+    nearBottomRef.current = true;
+    setHistoryMode("recent");
+    setCollapsedTurns({});
+  };
+
   const handleShowAllMessages = () => {
-    setShowAllOverride(true);
+    nearBottomRef.current = true;
+    setHistoryMode("all");
+    setCollapsedTurns({});
+  };
+
+  const handleReapplyHistoryFilter = () => {
+    setHistoryMode("filtered");
     setCollapsedTurns({});
   };
 
@@ -499,7 +530,7 @@ export function SessionChatPane({
       patch.collapseOlderMinutes !== undefined ||
       patch.hideOlderMinutes !== undefined
     ) {
-      setShowAllOverride(false);
+      setHistoryMode("filtered");
     }
   };
 
@@ -909,42 +940,77 @@ export function SessionChatPane({
             </div>
           )}
 
-          {(hiddenCount > 0 || autoCollapsedCount > 0 || showAllOverride) && turns.length > 0 && (
-            <div className="age-filter-banner">
-              <span>
-                {showAllOverride
-                  ? `Showing all ${turns.length} messages (message history filter temporarily bypassed)`
-                  : [
-                      hiddenCount > 0
-                        ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${chatSettings.hideOlderMinutes}m old)`
-                        : "",
-                      autoCollapsedCount > 0
-                        ? `${autoCollapsedCount} collapsed (>${chatSettings.collapseOlderMinutes}m old)`
-                        : "",
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-              </span>
-              <div style={{ display: "flex", gap: 6 }}>
-                {showAllOverride ? (
-                  <button
-                    className="btn btn-sm"
-                    onClick={() => {
-                      setShowAllOverride(false);
-                      setCollapsedTurns({});
-                    }}
-                  >
-                    Re-apply Filters
-                  </button>
-                ) : (
-                  <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
-                    <Eye size={12} />
-                    Show All ({turns.length})
-                  </button>
-                )}
+          {(hiddenCount > 0 || autoCollapsedCount > 0 || historyMode !== "filtered") &&
+            turns.length > 0 && (
+              <div className="age-filter-banner">
+                <span>
+                  {historyMode === "all"
+                    ? `Showing all ${turns.length} messages (message history filter temporarily bypassed)`
+                    : historyMode === "recent"
+                    ? hiddenCount > 0
+                      ? `Showing last ${recentDisplayCount} of ${turns.length} messages (${hiddenCount} older hidden)`
+                      : `Showing last ${recentDisplayCount} message${recentDisplayCount === 1 ? "" : "s"}`
+                    : [
+                        hiddenCount > 0
+                          ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${chatSettings.hideOlderMinutes}m old)`
+                          : "",
+                        autoCollapsedCount > 0
+                          ? `${autoCollapsedCount} collapsed (>${chatSettings.collapseOlderMinutes}m old)`
+                          : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                </span>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {historyMode === "filtered" && (
+                    <>
+                      <button
+                        className="btn btn-sm"
+                        onClick={handleShowRecentMessages}
+                        title={`Show the last ${RECENT_MESSAGES_COUNT} messages`}
+                      >
+                        <History size={12} />
+                        Show Recent ({recentDisplayCount})
+                      </button>
+                      <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
+                        <Eye size={12} />
+                        Show All ({turns.length})
+                      </button>
+                    </>
+                  )}
+                  {historyMode === "recent" && (
+                    <>
+                      {hiddenCount > 0 && (
+                        <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
+                          <Eye size={12} />
+                          Show All ({turns.length})
+                        </button>
+                      )}
+                      <button className="btn btn-sm" onClick={handleReapplyHistoryFilter}>
+                        Re-apply Filters
+                      </button>
+                    </>
+                  )}
+                  {historyMode === "all" && (
+                    <>
+                      {turns.length > RECENT_MESSAGES_COUNT && (
+                        <button
+                          className="btn btn-sm"
+                          onClick={handleShowRecentMessages}
+                          title={`Trim back to the last ${RECENT_MESSAGES_COUNT} messages`}
+                        >
+                          <History size={12} />
+                          Show Recent ({recentDisplayCount})
+                        </button>
+                      )}
+                      <button className="btn btn-sm" onClick={handleReapplyHistoryFilter}>
+                        Re-apply Filters
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
           {!isLoading && visibleTurns.length === 0 && hiddenCount === 0 && (
             <div className="empty-state">
@@ -1631,15 +1697,26 @@ export function SessionChatPane({
                   <div className="chat-options-popover">
                     <div className="chat-options-header">
                       <span>Chat Options</span>
-                      <button
-                        className="btn btn-sm btn-ghost"
-                        style={{ padding: "2px 6px", fontSize: 11 }}
-                        onClick={handleShowAllMessages}
-                        title="Show and expand all messages in this chat"
-                      >
-                        <Eye size={11} />
-                        Show All
-                      </button>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          style={{ padding: "2px 6px", fontSize: 11 }}
+                          onClick={handleShowRecentMessages}
+                          title={`Show the last ${RECENT_MESSAGES_COUNT} messages`}
+                        >
+                          <History size={11} />
+                          Recent ({recentDisplayCount})
+                        </button>
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          style={{ padding: "2px 6px", fontSize: 11 }}
+                          onClick={handleShowAllMessages}
+                          title="Show and expand all messages in this chat"
+                        >
+                          <Eye size={11} />
+                          Show All
+                        </button>
+                      </div>
                     </div>
 
                     <div className="chat-opt-row">

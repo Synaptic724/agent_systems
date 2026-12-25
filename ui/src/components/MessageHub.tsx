@@ -12,6 +12,7 @@ import {
   CornerUpRight,
   Eye,
   Hash,
+  History,
   ImagePlus,
   Inbox,
   Plus,
@@ -58,6 +59,8 @@ type FeedTarget =
   | { scope: "all" };
 
 const HUB_KINDS = ["note", "request", "handoff", "status", "alert"] as const;
+type HistoryFilterMode = "filtered" | "recent" | "all";
+const RECENT_MESSAGES_COUNT = 5;
 const UPLOAD_URL_RE = /\/api\/uploads\/[A-Za-z0-9._-]+/g;
 const ATTACH_BLOCK_RE = /\n*\[Attached screenshot\(s\)[^\]]*\]/g;
 
@@ -156,7 +159,7 @@ export function MessageHub({
   const [searchQuery, setSearchQuery] = useState("");
   const [pins, setPins] = useState<PinnedMessage[]>([]);
   const [pinsExpanded, setPinsExpanded] = useState(true);
-  const [showAllOverride, setShowAllOverride] = useState(false);
+  const [historyMode, setHistoryMode] = useState<HistoryFilterMode>("filtered");
   const [collapsedMsgs, setCollapsedMsgs] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState("");
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
@@ -192,8 +195,10 @@ export function MessageHub({
     onFocusDmHandled?.();
   }, [focusDm, onFocusDmHandled]);
 
-  // Reset scroll tracking when switching room/DM channel
+  // Reset scroll tracking & history filter override when switching room/DM channel
   useEffect(() => {
+    setHistoryMode("filtered");
+    setCollapsedMsgs({});
     nearBottomRef.current = true;
     setShowJumpLatest(false);
   }, [channelKey]);
@@ -249,7 +254,7 @@ export function MessageHub({
         patch.collapseOlderMinutes !== undefined ||
         patch.hideOlderMinutes !== undefined
       ) {
-        setShowAllOverride(false);
+        setHistoryMode("filtered");
       }
     },
     [onChatSettingsChange]
@@ -365,7 +370,7 @@ export function MessageHub({
     if (scrollRef.current && nearBottomRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [messages, channelKey]);
+  }, [messages, channelKey, historyMode]);
 
   const handleScrollMessages = () => {
     const el = scrollRef.current;
@@ -576,14 +581,25 @@ export function MessageHub({
   const { visibleMessages, hiddenCount, autoCollapsedCount } = useMemo(() => {
     let hidden = 0;
     let collapsedCnt = 0;
+    const recentStartIdx = Math.max(0, messages.length - RECENT_MESSAGES_COUNT);
     const items: Array<{ msg: HubMessage; key: string; isCollapsed: boolean }> = [];
 
-    messages.forEach((m) => {
+    messages.forEach((m, idx) => {
       const key = m.message_id;
       const ageMin = msgAgeMinutes(m.created_at, nowMs);
 
+      if (historyMode === "recent") {
+        if (idx < recentStartIdx) {
+          hidden++;
+          return;
+        }
+        const isCollapsed = key in collapsedMsgs ? Boolean(collapsedMsgs[key]) : false;
+        items.push({ msg: m, key, isCollapsed });
+        return;
+      }
+
       if (
-        !showAllOverride &&
+        historyMode === "filtered" &&
         chatSettings.hideEnabled &&
         chatSettings.hideOlderMinutes > 0 &&
         ageMin !== null &&
@@ -594,7 +610,7 @@ export function MessageHub({
       }
 
       const defaultCollapsed =
-        !showAllOverride &&
+        historyMode === "filtered" &&
         chatSettings.collapseEnabled &&
         chatSettings.collapseOlderMinutes > 0 &&
         ageMin !== null &&
@@ -607,7 +623,7 @@ export function MessageHub({
     });
 
     return { visibleMessages: items, hiddenCount: hidden, autoCollapsedCount: collapsedCnt };
-  }, [messages, nowMs, showAllOverride, chatSettings, collapsedMsgs]);
+  }, [messages, nowMs, historyMode, chatSettings, collapsedMsgs]);
 
   const searchLower = showSearch ? searchQuery.trim().toLowerCase() : "";
   const displayedMessages = useMemo(() => {
@@ -622,8 +638,22 @@ export function MessageHub({
     );
   }, [visibleMessages, searchLower]);
 
+  const recentDisplayCount = Math.min(RECENT_MESSAGES_COUNT, messages.length);
+
+  const handleShowRecentMessages = () => {
+    nearBottomRef.current = true;
+    setHistoryMode("recent");
+    setCollapsedMsgs({});
+  };
+
   const handleShowAllMessages = () => {
-    setShowAllOverride(true);
+    nearBottomRef.current = true;
+    setHistoryMode("all");
+    setCollapsedMsgs({});
+  };
+
+  const handleReapplyHistoryFilter = () => {
+    setHistoryMode("filtered");
     setCollapsedMsgs({});
   };
 
@@ -979,12 +1009,16 @@ export function MessageHub({
           <div className="messages-scroll" ref={scrollRef} onScroll={handleScrollMessages}>
             {error && <div className="inline-error">{error}</div>}
 
-            {(hiddenCount > 0 || autoCollapsedCount > 0 || showAllOverride) &&
+            {(hiddenCount > 0 || autoCollapsedCount > 0 || historyMode !== "filtered") &&
               messages.length > 0 && (
                 <div className="age-filter-banner">
                   <span>
-                    {showAllOverride
+                    {historyMode === "all"
                       ? `Showing all ${messages.length} messages (message history filter temporarily bypassed)`
+                      : historyMode === "recent"
+                      ? hiddenCount > 0
+                        ? `Showing last ${recentDisplayCount} of ${messages.length} messages (${hiddenCount} older hidden)`
+                        : `Showing last ${recentDisplayCount} message${recentDisplayCount === 1 ? "" : "s"}`
                       : [
                           hiddenCount > 0
                             ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${chatSettings.hideOlderMinutes}m old)`
@@ -996,22 +1030,52 @@ export function MessageHub({
                           .filter(Boolean)
                           .join(" · ")}
                   </span>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    {showAllOverride ? (
-                      <button
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setShowAllOverride(false);
-                          setCollapsedMsgs({});
-                        }}
-                      >
-                        Re-apply Filters
-                      </button>
-                    ) : (
-                      <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
-                        <Eye size={12} />
-                        Show All ({messages.length})
-                      </button>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {historyMode === "filtered" && (
+                      <>
+                        <button
+                          className="btn btn-sm"
+                          onClick={handleShowRecentMessages}
+                          title={`Show the last ${RECENT_MESSAGES_COUNT} messages`}
+                        >
+                          <History size={12} />
+                          Show Recent ({recentDisplayCount})
+                        </button>
+                        <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
+                          <Eye size={12} />
+                          Show All ({messages.length})
+                        </button>
+                      </>
+                    )}
+                    {historyMode === "recent" && (
+                      <>
+                        {hiddenCount > 0 && (
+                          <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
+                            <Eye size={12} />
+                            Show All ({messages.length})
+                          </button>
+                        )}
+                        <button className="btn btn-sm" onClick={handleReapplyHistoryFilter}>
+                          Re-apply Filters
+                        </button>
+                      </>
+                    )}
+                    {historyMode === "all" && (
+                      <>
+                        {messages.length > RECENT_MESSAGES_COUNT && (
+                          <button
+                            className="btn btn-sm"
+                            onClick={handleShowRecentMessages}
+                            title={`Trim back to the last ${RECENT_MESSAGES_COUNT} messages`}
+                          >
+                            <History size={12} />
+                            Show Recent ({recentDisplayCount})
+                          </button>
+                        )}
+                        <button className="btn btn-sm" onClick={handleReapplyHistoryFilter}>
+                          Re-apply Filters
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
@@ -1328,15 +1392,26 @@ export function MessageHub({
                     <div className="chat-options-popover">
                       <div className="chat-options-header">
                         <span>Chat Options</span>
-                        <button
-                          className="btn btn-sm btn-ghost"
-                          style={{ padding: "2px 6px", fontSize: 11 }}
-                          onClick={handleShowAllMessages}
-                          title="Show and expand all messages in this feed"
-                        >
-                          <Eye size={11} />
-                          Show All
-                        </button>
+                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            style={{ padding: "2px 6px", fontSize: 11 }}
+                            onClick={handleShowRecentMessages}
+                            title={`Show the last ${RECENT_MESSAGES_COUNT} messages`}
+                          >
+                            <History size={11} />
+                            Recent ({recentDisplayCount})
+                          </button>
+                          <button
+                            className="btn btn-sm btn-ghost"
+                            style={{ padding: "2px 6px", fontSize: 11 }}
+                            onClick={handleShowAllMessages}
+                            title="Show and expand all messages in this feed"
+                          >
+                            <Eye size={11} />
+                            Show All
+                          </button>
+                        </div>
                       </div>
 
                       <div className="chat-opt-row">
