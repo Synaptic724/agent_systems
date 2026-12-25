@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -625,6 +625,43 @@ def read_claude_transcript(session_id: str, limit: int = 50) -> list[dict[str, A
             _TRANSCRIPT_CACHE.pop(next(iter(_TRANSCRIPT_CACHE)))
         _TRANSCRIPT_CACHE[cache_key] = result_turns
     return result_turns
+
+
+def filter_items_since_minutes(
+    items: list[dict[str, Any]],
+    ts_key: str,
+    since_minutes: Optional[int],
+    *,
+    now: Optional[datetime] = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Keep only items whose ISO-8601 timestamp is within ``since_minutes`` of ``now``.
+
+    Pure helper; does not mutate inputs. Items with missing or unparseable
+    timestamps are retained rather than silently dropped.
+    """
+    if since_minutes is None or since_minutes <= 0:
+        return items, 0
+    ref_now = now or datetime.now(timezone.utc)
+    cutoff = ref_now - timedelta(minutes=since_minutes)
+    kept: list[dict[str, Any]] = []
+    ignored = 0
+    for item in items:
+        raw_ts = str(item.get(ts_key) or "").strip()
+        if not raw_ts:
+            kept.append(item)
+            continue
+        try:
+            parsed = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            kept.append(item)
+            continue
+        if parsed >= cutoff:
+            kept.append(item)
+        else:
+            ignored += 1
+    return kept, ignored
 
 
 def read_transcript(runtime: str, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
