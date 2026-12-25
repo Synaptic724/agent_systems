@@ -198,6 +198,7 @@ export function AgentWatch({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const nearBottomRef = useRef(true);
   const composerControlsRef = useRef<HTMLDivElement | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const chatSettingsRef = useRef<ChatSettings>(chatSettings);
   const sessionsRef = useRef<BoundSession[]>(sessions);
 
@@ -759,14 +760,17 @@ export function AgentWatch({
           setSessionError(sid, e instanceof Error ? e.message : String(e));
         }
       } finally {
-        streamingRef.current[sid] = false;
-        delete abortsRef.current[sid];
-        setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+        const isCurrentRun = abortsRef.current[sid] === controller;
+        if (isCurrentRun) {
+          streamingRef.current[sid] = false;
+          delete abortsRef.current[sid];
+          setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+        }
         loadSidebar();
         void loadSessionContext(sid);
 
-        // Automatically dispatch the next queued message unless user manually clicked Stop
-        if (!stoppedManuallyRef.current[sid]) {
+        // Automatically dispatch the next queued message unless user manually clicked Stop or steered
+        if (isCurrentRun && !stoppedManuallyRef.current[sid]) {
           const pending = queuesRef.current[sid] || [];
           if (pending.length > 0) {
             const [nextItem, ...rest] = pending;
@@ -954,11 +958,46 @@ export function AgentWatch({
     void runTurnForSession(sid, text, []);
   };
 
-  const removeQueuedItem = (index: number) => {
+  const restoreItemsToComposer = (sid: string, items: QueuedTurn[]) => {
+    const texts = items.map((it) => it.text.trim()).filter(Boolean);
+    const mergedText = texts.join("\n\n");
+    const mergedAtts = items.flatMap((it) => it.attachments || []);
+
+    if (mergedText) {
+      setDraftsBySession((prev) => {
+        const existing = (prev[sid] || "").trim();
+        const combined = existing ? `${existing}\n\n${mergedText}` : mergedText;
+        return { ...prev, [sid]: combined };
+      });
+    }
+    if (mergedAtts.length > 0) {
+      setAttachmentsBySession((prev) => ({
+        ...prev,
+        [sid]: [...(prev[sid] || []), ...mergedAtts],
+      }));
+    }
+    window.setTimeout(() => composerTextareaRef.current?.focus(), 0);
+  };
+
+  const cancelQueuedItem = (index: number) => {
     if (!selectedId) return;
-    const updated = (queuesRef.current[selectedId] || []).filter((_, i) => i !== index);
+    const current = queuesRef.current[selectedId] || [];
+    const target = current[index];
+    const updated = current.filter((_, i) => i !== index);
     queuesRef.current[selectedId] = updated;
     setQueuesBySession((prev) => ({ ...prev, [selectedId]: updated }));
+    if (target) {
+      restoreItemsToComposer(selectedId, [target]);
+    }
+  };
+
+  const cancelAllQueued = () => {
+    if (!selectedId) return;
+    const current = queuesRef.current[selectedId] || [];
+    if (current.length === 0) return;
+    queuesRef.current[selectedId] = [];
+    setQueuesBySession((prev) => ({ ...prev, [selectedId]: [] }));
+    restoreItemsToComposer(selectedId, current);
   };
 
   // Handle incoming MessageHub -> AgentWatch relay triggers
@@ -1053,21 +1092,14 @@ export function AgentWatch({
     }
   };
 
-  // Steer: cleanly interrupt an active turn and immediately send the steering prompt
-  const handleSteer = async () => {
-    if (!selectedSession) return;
-    const sid = selectedSession.session_id;
-    const text = prompt.trim();
-    const atts = attachmentsBySession[sid] || [];
+  // Core steer runner: cleanly interrupts an active turn and immediately sends the steered payload
+  const executeSteer = async (sid: string, text: string, atts: AttachmentItem[]) => {
     if (!text && atts.length === 0) return;
-
-    if (selectedSession.desired_state === "stopped") {
+    const sessionMeta = sessionsRef.current.find((s) => s.session_id === sid);
+    if (sessionMeta?.desired_state === "stopped") {
       setSessionError(sid, "Session is stopped. Click Start first.");
       return;
     }
-
-    setDraftsBySession((prev) => ({ ...prev, [sid]: "" }));
-    setAttachmentsBySession((prev) => ({ ...prev, [sid]: [] }));
 
     if (!streamingRef.current[sid]) {
       void runTurnForSession(sid, text, atts);
@@ -1099,6 +1131,54 @@ export function AgentWatch({
     } catch (e) {
       setSessionError(sid, e instanceof Error ? e.message : String(e));
     }
+  };
+
+  // Steer from composer (or steer all queued items as one message if composer is empty)
+  const handleSteer = async () => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    const text = prompt.trim();
+    const atts = attachmentsBySession[sid] || [];
+
+    if (!text && atts.length === 0) {
+      if ((queuesRef.current[sid] || []).length > 0) {
+        await handleSteerAllQueued();
+      }
+      return;
+    }
+
+    setDraftsBySession((prev) => ({ ...prev, [sid]: "" }));
+    setAttachmentsBySession((prev) => ({ ...prev, [sid]: [] }));
+    await executeSteer(sid, text, atts);
+  };
+
+  // Steer a single queued item immediately, leaving other queued items in place
+  const handleSteerQueuedItem = async (index: number) => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    const current = queuesRef.current[sid] || [];
+    const target = current[index];
+    if (!target) return;
+    const updated = current.filter((_, i) => i !== index);
+    queuesRef.current[sid] = updated;
+    setQueuesBySession((prev) => ({ ...prev, [sid]: updated }));
+    await executeSteer(sid, target.text, target.attachments);
+  };
+
+  // Combine ALL queued items into a single steered message and send immediately
+  const handleSteerAllQueued = async () => {
+    if (!selectedSession) return;
+    const sid = selectedSession.session_id;
+    const current = queuesRef.current[sid] || [];
+    if (current.length === 0) return;
+    queuesRef.current[sid] = [];
+    setQueuesBySession((prev) => ({ ...prev, [sid]: [] }));
+    const mergedText = current
+      .map((it) => it.text.trim())
+      .filter(Boolean)
+      .join("\n\n");
+    const mergedAtts = current.flatMap((it) => it.attachments || []);
+    await executeSteer(sid, mergedText, mergedAtts);
   };
 
   const copyTurnText = (key: string, text: string) => {
@@ -2079,24 +2159,68 @@ export function AgentWatch({
 
               {queuedMessages.length > 0 && (
                 <div className="queue-strip">
-                  <div className="queue-strip-title">
-                    <ListEnd size={12} />
-                    <span>Queued ({queuedMessages.length}) — sends automatically after current turn</span>
+                  <div className="queue-strip-header">
+                    <div className="queue-strip-title">
+                      <ListEnd size={12} />
+                      <span>
+                        Queued ({queuedMessages.length}) — sends automatically after current turn
+                      </span>
+                    </div>
+                    <div className="queue-strip-actions">
+                      <button
+                        className="btn btn-sm btn-steer queue-action-btn"
+                        disabled={selectedSession.desired_state === "stopped"}
+                        onClick={() => void handleSteerAllQueued()}
+                        title={
+                          queuedMessages.length > 1
+                            ? `Interrupt current turn and combine all ${queuedMessages.length} queued items into a single steered message`
+                            : "Interrupt current turn and send this queued item now as a steered message"
+                        }
+                      >
+                        <Navigation size={11} />
+                        <span>
+                          {queuedMessages.length > 1
+                            ? `Steer All (${queuedMessages.length})`
+                            : "Steer Now"}
+                        </span>
+                      </button>
+                      {queuedMessages.length > 1 && (
+                        <button
+                          className="btn btn-sm btn-ghost queue-action-btn"
+                          onClick={cancelAllQueued}
+                          title="Cancel all queued items and restore them into the chat input"
+                        >
+                          <X size={11} />
+                          <span>Cancel All</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                   {queuedMessages.map((qItem, i) => (
                     <div className="queue-item" key={i}>
                       <span className="queue-item-num">#{i + 1}</span>
-                      <span className="queue-item-text">
+                      <span className="queue-item-text" title={qItem.text}>
                         {qItem.text || "(screenshot)"}
                         {qItem.attachments.length > 0 ? ` [+${qItem.attachments.length} img]` : ""}
                       </span>
-                      <button
-                        className="btn btn-ghost btn-icon"
-                        onClick={() => removeQueuedItem(i)}
-                        title="Remove from queue"
-                      >
-                        <X size={12} />
-                      </button>
+                      <div className="queue-item-actions">
+                        <button
+                          className="btn btn-sm btn-steer queue-item-steer-btn"
+                          disabled={selectedSession.desired_state === "stopped"}
+                          onClick={() => void handleSteerQueuedItem(i)}
+                          title="Interrupt current turn and steer immediately with this message"
+                        >
+                          <Navigation size={11} />
+                          <span>Steer</span>
+                        </button>
+                        <button
+                          className="btn btn-ghost btn-icon"
+                          onClick={() => cancelQueuedItem(i)}
+                          title="Cancel queued message and load it back into the chat input"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -2144,6 +2268,7 @@ export function AgentWatch({
                   </div>
                 )}
                 <textarea
+                  ref={composerTextareaRef}
                   className="composer-textarea"
                   placeholder={
                     isStreaming
@@ -2676,10 +2801,18 @@ export function AgentWatch({
                                 className="btn btn-sm btn-steer"
                                 onClick={() => void handleSteer()}
                                 disabled={
-                                  (!prompt.trim() && pendingAttachments.length === 0) ||
+                                  (!prompt.trim() &&
+                                    pendingAttachments.length === 0 &&
+                                    queuedMessages.length === 0) ||
                                   selectedSession.desired_state === "stopped"
                                 }
-                                title="Interrupt current turn and redirect immediately (Ctrl+Enter)"
+                                title={
+                                  !prompt.trim() &&
+                                  pendingAttachments.length === 0 &&
+                                  queuedMessages.length > 0
+                                    ? `Interrupt current turn and steer all ${queuedMessages.length} queued message(s) as one (Ctrl+Enter)`
+                                    : "Interrupt current turn and redirect immediately (Ctrl+Enter)"
+                                }
                               >
                                 <Navigation size={12} />
                                 Steer
