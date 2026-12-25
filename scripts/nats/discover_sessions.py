@@ -419,9 +419,9 @@ def _coalesce_turns(raw_turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
-    """Read recent user/assistant turns from an Antigravity ``transcript.jsonl``."""
-    tpath = (
+def _find_agy_transcript_path(session_id: str) -> Optional[Path]:
+    """Return ``transcript_full.jsonl`` when present, falling back to ``transcript.jsonl``."""
+    logs_dir = (
         Path.home()
         / ".gemini"
         / "antigravity-cli"
@@ -429,15 +429,47 @@ def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]
         / session_id
         / ".system_generated"
         / "logs"
-        / "transcript.jsonl"
     )
-    if not tpath.exists():
+    full_path = logs_dir / "transcript_full.jsonl"
+    if full_path.is_file():
+        return full_path
+    compact_path = logs_dir / "transcript.jsonl"
+    if compact_path.is_file():
+        return compact_path
+    return None
+
+
+def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+    """Read recent user/assistant turns from Antigravity's untruncated transcript.
+
+    Prefers ``transcript_full.jsonl`` so long responses do not show compact
+    ``<truncated N bytes>`` placeholders, falling back to ``transcript.jsonl``
+    if the full log is unavailable. Results are cached by ``(path, mtime_ns, size, limit)``.
+    """
+    tpath = _find_agy_transcript_path(session_id)
+    if tpath is None:
         return []
+    try:
+        st = tpath.stat()
+    except OSError:
+        return []
+    safe_limit = max(1, limit)
+    cache_key = (str(tpath), st.st_mtime_ns, st.st_size, safe_limit)
+    with _TRANSCRIPT_CACHE_LOCK:
+        cached = _TRANSCRIPT_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+
     tail_lines = _read_matching_tail_lines(
         tpath,
-        (b"USER_INPUT", b"PLANNER_RESPONSE"),
-        want_lines=max(160, limit * 8),
-        max_scan_bytes=64 * 1024 * 1024,
+        (
+            b'"type":"USER_INPUT"',
+            b'"type":"PLANNER_RESPONSE"',
+            b'"type": "USER_INPUT"',
+            b'"type": "PLANNER_RESPONSE"',
+        ),
+        want_lines=max(160, safe_limit * 8),
+        max_scan_bytes=96 * 1024 * 1024,
     )
     turns: list[dict[str, Any]] = []
     for line in tail_lines:
@@ -503,7 +535,12 @@ def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]
                         "timestamp": ts,
                     }
                 )
-    return _coalesce_turns(turns)[-max(1, limit) :]
+    result_turns = _coalesce_turns(turns)[-safe_limit:]
+    with _TRANSCRIPT_CACHE_LOCK:
+        if len(_TRANSCRIPT_CACHE) >= 32:
+            _TRANSCRIPT_CACHE.pop(next(iter(_TRANSCRIPT_CACHE)))
+        _TRANSCRIPT_CACHE[cache_key] = result_turns
+    return result_turns
 
 
 def _find_claude_transcript_path(session_id: str) -> Optional[Path]:

@@ -21,6 +21,45 @@ import discover_sessions
 import provider_intel
 
 
+_STREAM_READER_LIMIT = 16 * 1024 * 1024  # 16 MiB buffer limit for subprocess pipes
+
+
+async def _iter_stream_lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
+    """Yield newline-delimited frames from ``stream`` without failing on >64 KiB lines.
+
+    Reads in 64 KiB chunks so arbitrarily large ``stream-json`` frames from ``agy``
+    or ``claude`` never raise ``asyncio.LimitOverrunError`` or stall a turn.
+    """
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(65536)
+        if not chunk:
+            if buf:
+                yield bytes(buf)
+            break
+        buf.extend(chunk)
+        while True:
+            nl = buf.find(b"\n")
+            if nl < 0:
+                break
+            line = bytes(buf[: nl + 1])
+            del buf[: nl + 1]
+            yield line
+
+
+def _build_child_env(agent_id: str = "") -> dict[str, str]:
+    """Return a clean child-process environment without GIL-disabling leakage.
+
+    Strips ``PYTHON_GIL`` so GIL-enabled child tools (e.g. Unsloth / MCP helpers)
+    launched beneath ``agy`` or ``claude`` do not abort on startup.
+    """
+    env = dict(os.environ)
+    env.pop("PYTHON_GIL", None)
+    if agent_id:
+        env["AGENT_ID"] = agent_id
+    return env
+
+
 @dataclass
 class ActiveRun:
     """Tracks one active subprocess executing a turn for a session."""
@@ -353,9 +392,7 @@ class SessionBridge:
         cmd = self._build_command(
             runtime, session_id, prompt, is_new=is_new, label=label, model=model, effort=effort
         )
-        env = dict(os.environ)
-        if agent_id:
-            env["AGENT_ID"] = agent_id
+        env = _build_child_env(agent_id)
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
@@ -364,6 +401,7 @@ class SessionBridge:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=_STREAM_READER_LIMIT,
         )
         run = ActiveRun(session_id=session_id, runtime=runtime, process=proc, prompt=prompt)
         async with self._lock:
@@ -381,10 +419,7 @@ class SessionBridge:
 
         async def _drain_stderr() -> None:
             assert proc.stderr is not None
-            while True:
-                line = await proc.stderr.readline()
-                if not line:
-                    break
+            async for line in _iter_stream_lines(proc.stderr):
                 stderr_chunks.append(line.decode("utf-8", errors="replace").rstrip())
 
         stderr_task = asyncio.create_task(_drain_stderr())
@@ -397,10 +432,7 @@ class SessionBridge:
 
         try:
             assert proc.stdout is not None
-            while True:
-                raw = await proc.stdout.readline()
-                if not raw:
-                    break
+            async for raw in _iter_stream_lines(proc.stdout):
                 decoded = raw.decode("utf-8", errors="replace")
                 for ev in _extract_stream_events(runtime, decoded):
                     if isinstance(ev.get("stats"), dict) and ev["stats"]:

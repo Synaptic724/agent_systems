@@ -269,7 +269,12 @@ function isTableSeparator(line: string): boolean {
   return /^\|?(\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?$/.test(line.trim());
 }
 
-export function MarkdownBody({ text, baseCwd, onOpenFile, headingIdPrefix }: Props) {
+export const MarkdownBody = React.memo(function MarkdownBody({
+  text,
+  baseCwd,
+  onOpenFile,
+  headingIdPrefix,
+}: Props) {
   const ctx = useFileViewer();
   const handleOpenFile = onOpenFile || ctx?.openFile;
 
@@ -318,8 +323,8 @@ export function MarkdownBody({ text, baseCwd, onOpenFile, headingIdPrefix }: Pro
       continue;
     }
 
-    // Heading (h1-h6)
-    const heading = line.match(/^(#{1,6})\s+(.+)$/);
+    // Heading (h1-h6; requires non-whitespace content so mid-stream "### " never stalls)
+    const heading = line.match(/^(#{1,6})\s+(\S.*)$/);
     if (heading) {
       const level = heading[1].length;
       const content = renderInline(heading[2], `h-${blockKey}`, handleOpenFile, baseCwd);
@@ -457,18 +462,23 @@ export function MarkdownBody({ text, baseCwd, onOpenFile, headingIdPrefix }: Pro
       continue;
     }
 
-    // Paragraph (group consecutive plain lines)
+    // Paragraph (group consecutive plain lines; guaranteed to advance i >= 1)
     const paraLines: string[] = [];
+    const startIdx = i;
     while (
       i < lines.length &&
       lines[i].trim() &&
       !/^(`{3,}|~{3,})/.test(lines[i]) &&
-      !/^(#{1,6})\s+/.test(lines[i]) &&
+      !/^(#{1,6})\s+\S/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
       !/^\s*\d+\.\s+/.test(lines[i]) &&
       !lines[i].trimStart().startsWith(">") &&
       !(lines[i].includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1]))
     ) {
+      paraLines.push(lines[i]);
+      i++;
+    }
+    if (i === startIdx) {
       paraLines.push(lines[i]);
       i++;
     }
@@ -486,4 +496,4 @@ export function MarkdownBody({ text, baseCwd, onOpenFile, headingIdPrefix }: Pro
   }
 
   return <div className="md-root">{blocks}</div>;
-}
+});
