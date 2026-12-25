@@ -1,0 +1,7 @@
+# The New issue chooser: Melder's Epic, Story and Task ticket templates ported to agent_systems (SynapticCommand),
+# plus blank issues and a link to the repository's ticket comment formats.
+blank_issues_enabled: true
+contact_links:
+  - name: Ticket comment formats
+    url: https://github.com/Synaptic724/agent_systems/blob/dev/.github/TICKET_COMMENTS.md
+    about: The card and event comments agents post on a ticket — claim, release, message, finding, and stamp — ready to copy.
