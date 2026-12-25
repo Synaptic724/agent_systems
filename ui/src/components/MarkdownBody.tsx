@@ -60,9 +60,9 @@ function renderInline(line: string, keyPrefix: string): React.ReactNode[] {
         </a>
       );
     } else if (match[5]) {
-      nodes.push(<strong key={key}>{match[5].slice(2, -2)}</strong>);
+      nodes.push(<strong key={key}>{renderInline(match[5].slice(2, -2), `${key}-b`)}</strong>);
     } else if (match[6]) {
-      nodes.push(<em key={key}>{match[6].slice(1, -1)}</em>);
+      nodes.push(<em key={key}>{renderInline(match[6].slice(1, -1), `${key}-i`)}</em>);
     } else if (match[7]) {
       nodes.push(<del key={key}>{match[7].slice(2, -2)}</del>);
     } else if (match[8]) {
