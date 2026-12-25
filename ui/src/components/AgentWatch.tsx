@@ -1633,7 +1633,7 @@ export function AgentWatch({
                     {selectedSession.label || selectedSession.discovered_title || "Session"}
                   </span>
                   <span
-                    className={`badge ${
+                    className={`badge pane-status-badge ${
                       isStreaming || selectedSession.busy
                         ? "badge-state-busy"
                         : selectedSession.desired_state === "stopped"
@@ -1642,7 +1642,7 @@ export function AgentWatch({
                     }`}
                   >
                     {isStreaming || selectedSession.busy
-                      ? "running turn"
+                      ? "working"
                       : selectedSession.desired_state}
                   </span>
                 </div>
@@ -1659,7 +1659,11 @@ export function AgentWatch({
                       {[selectedSession.model, selectedSession.effort].filter(Boolean).join(" · ")}
                     </span>
                   )}
-                  {selectedSession.cwd && <span>{selectedSession.cwd}</span>}
+                  {selectedSession.cwd && (
+                    <span className="pane-sub-cwd" title={selectedSession.cwd}>
+                      {selectedSession.cwd}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -2160,35 +2164,7 @@ export function AgentWatch({
                     }
                   }}
                 />
-                <div className="composer-footer">
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept="image/*"
-                      multiple
-                      style={{ display: "none" }}
-                      onChange={(e) => {
-                        if (e.target.files?.length) {
-                          void uploadFilesForSelected(e.target.files);
-                          e.target.value = "";
-                        }
-                      }}
-                    />
-                    <button
-                      className="btn btn-sm btn-ghost"
-                      onClick={() => fileInputRef.current?.click()}
-                      disabled={selectedSession.desired_state === "stopped" || uploadingImage}
-                      title="Attach screenshot (or Ctrl+V / drag-and-drop)"
-                    >
-                      <ImagePlus size={14} />
-                      {uploadingImage ? "Uploading..." : "Image"}
-                    </button>
-                    {isStreaming && (
-                      <span className="composer-hint">Enter queues · Ctrl+Enter steers</span>
-                    )}
-                  </div>
-
+                <div className="composer-footer" ref={composerControlsRef}>
                   {(() => {
                     const ctx = contextBySession[selectedSession.session_id];
                     const providerLabel =
@@ -2216,489 +2192,514 @@ export function AgentWatch({
                     ];
 
                     return (
-                      <div
-                        style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}
-                        ref={composerControlsRef}
-                      >
-                        {/* Model Type + Name Picker */}
-                        <div className="chat-options-anchor">
-                          <button
-                            className={`composer-chip-btn ${
-                              composerPopover === "model" ? "open" : ""
-                            }`}
-                            onClick={() =>
-                              setComposerPopover((p) => (p === "model" ? "none" : "model"))
-                            }
-                            title={`Model (${providerLabel}): ${ctx?.effective_model || selectedSession.model || "Session Default"} · Max Context 1M`}
-                          >
-                            <Cpu size={12} />
-                            <span className="composer-chip-provider">{providerLabel}</span>
-                            <span>{modelLabel}</span>
-                          </button>
-
-                          {composerPopover === "model" && (
-                            <div className="composer-popover model-popover">
-                              <div className="chat-options-header">
-                                <span>Model ({selectedSession.runtime})</span>
-                                <span className="badge badge-state-running">1M Max</span>
-                              </div>
-                              <button
-                                className={`model-opt-btn ${!selectedSession.model ? "active" : ""}`}
-                                onClick={() => void handleQuickModelSelect("")}
-                              >
-                                <span>Session Default</span>
-                                {!selectedSession.model && <Check size={12} />}
-                              </button>
-                              {families.map((f) => {
-                                const isActive =
-                                  selectedSession.model === f.id ||
-                                  selectedSession.model.startsWith(`${f.id}-`);
-                                return (
-                                  <button
-                                    key={f.id}
-                                    className={`model-opt-btn ${isActive ? "active" : ""}`}
-                                    onClick={() => void handleQuickModelSelect(f.id)}
-                                  >
-                                    <span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
-                                      <span>{f.label}</span>
-                                      <span
-                                        style={{
-                                          fontSize: 10.5,
-                                          fontFamily: "var(--font-mono)",
-                                          color: "var(--text-faint)",
-                                        }}
-                                      >
-                                        {f.provider} · {f.id}
-                                      </span>
-                                    </span>
-                                    {isActive && <Check size={12} />}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Reasoning Mode Picker */}
-                        <div className="chat-options-anchor">
-                          <button
-                            className={`composer-chip-btn ${
-                              composerPopover === "reasoning" ? "open" : ""
-                            }`}
-                            onClick={() =>
-                              setComposerPopover((p) => (p === "reasoning" ? "none" : "reasoning"))
-                            }
-                            title="Select reasoning effort for next turns"
-                          >
-                            <Brain size={12} />
-                            <span>
-                              {activeEffort
-                                ? activeEffort.charAt(0).toUpperCase() + activeEffort.slice(1)
-                                : "Reasoning"}
-                            </span>
-                          </button>
-
-                          {composerPopover === "reasoning" && (
-                            <div className="composer-popover reasoning-popover">
-                              <div className="chat-options-header">
-                                <span>Reasoning Mode</span>
-                              </div>
-                              <button
-                                className={`model-opt-btn ${!selectedSession.effort ? "active" : ""}`}
-                                onClick={() => void handleQuickEffortSelect("")}
-                              >
-                                <span>Default</span>
-                                {!selectedSession.effort && <Check size={12} />}
-                              </button>
-                              {effortChoices.map((lvl) => (
-                                <button
-                                  key={lvl}
-                                  className={`model-opt-btn ${
-                                    selectedSession.effort === lvl ? "active" : ""
-                                  }`}
-                                  onClick={() => void handleQuickEffortSelect(lvl)}
-                                >
-                                  <span>{lvl.charAt(0).toUpperCase() + lvl.slice(1)}</span>
-                                  {selectedSession.effort === lvl && <Check size={12} />}
-                                </button>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Context Button + Pop-Out Context Inspector */}
-                        <div className="chat-options-anchor">
-                          <button
-                            className={`composer-chip-btn ${
-                              composerPopover === "context" ? "open" : ""
-                            }`}
-                            onClick={() => {
-                              const next = composerPopover === "context" ? "none" : "context";
-                              setComposerPopover(next);
-                              if (next === "context") {
-                                void loadSessionContext(selectedSession.session_id);
+                      <>
+                        <div className="composer-footer-left">
+                          <input
+                            ref={fileInputRef}
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            style={{ display: "none" }}
+                            onChange={(e) => {
+                              if (e.target.files?.length) {
+                                void uploadFilesForSelected(e.target.files);
+                                e.target.value = "";
                               }
                             }}
-                            title="Inspect live context window details from this agent"
+                          />
+                          <button
+                            className="composer-chip-btn"
+                            onClick={() => fileInputRef.current?.click()}
+                            disabled={selectedSession.desired_state === "stopped" || uploadingImage}
+                            title="Attach screenshot (or Ctrl+V / drag-and-drop)"
                           >
-                            <Gauge size={12} />
-                            <span>Context</span>
-                            {ctx?.available && (
-                              <>
-                                <span className="ctx-mini-bar">
-                                  <span
-                                    className={`ctx-mini-fill ${ctxColorClass}`}
-                                    style={{ width: `${ctxFillPct}%` }}
-                                  />
-                                </span>
-                                <span className={`ctx-pct-label ${ctxColorClass}`}>
-                                  {ctxPct.toFixed(0)}%
-                                </span>
-                              </>
-                            )}
+                            <ImagePlus size={13} />
+                            <span>{uploadingImage ? "..." : "Image"}</span>
                           </button>
 
-                          {composerPopover === "context" && (
-                            <div className="composer-popover ctx-popover">
-                              <div className="chat-options-header">
-                                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                                  <Gauge size={13} />
-                                  Context Details
-                                </span>
-                                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                  <span className="badge badge-state-running">1M MAX</span>
+                          {/* Model Type + Name Picker */}
+                          <div className="chat-options-anchor">
+                            <button
+                              className={`composer-chip-btn composer-chip-model ${
+                                composerPopover === "model" ? "open" : ""
+                              }`}
+                              onClick={() =>
+                                setComposerPopover((p) => (p === "model" ? "none" : "model"))
+                              }
+                              title={`Model (${providerLabel}): ${ctx?.effective_model || selectedSession.model || "Session Default"} · Max Context 1M`}
+                            >
+                              <Cpu size={12} style={{ flexShrink: 0 }} />
+                              <span className="composer-chip-provider">{providerLabel}</span>
+                              <span className="composer-chip-label">{modelLabel}</span>
+                            </button>
+
+                            {composerPopover === "model" && (
+                              <div className="composer-popover composer-popover-left model-popover">
+                                <div className="chat-options-header">
+                                  <span>Model ({selectedSession.runtime})</span>
+                                  <span className="badge badge-state-running">1M Max</span>
+                                </div>
+                                <button
+                                  className={`model-opt-btn ${!selectedSession.model ? "active" : ""}`}
+                                  onClick={() => void handleQuickModelSelect("")}
+                                >
+                                  <span>Session Default</span>
+                                  {!selectedSession.model && <Check size={12} />}
+                                </button>
+                                {families.map((f) => {
+                                  const isActive =
+                                    selectedSession.model === f.id ||
+                                    selectedSession.model.startsWith(`${f.id}-`);
+                                  return (
+                                    <button
+                                      key={f.id}
+                                      className={`model-opt-btn ${isActive ? "active" : ""}`}
+                                      onClick={() => void handleQuickModelSelect(f.id)}
+                                    >
+                                      <span style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                                        <span>{f.label}</span>
+                                        <span
+                                          style={{
+                                            fontSize: 10.5,
+                                            fontFamily: "var(--font-mono)",
+                                            color: "var(--text-faint)",
+                                          }}
+                                        >
+                                          {f.provider} · {f.id}
+                                        </span>
+                                      </span>
+                                      {isActive && <Check size={12} />}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Reasoning Mode Picker */}
+                          <div className="chat-options-anchor">
+                            <button
+                              className={`composer-chip-btn ${
+                                composerPopover === "reasoning" ? "open" : ""
+                              }`}
+                              onClick={() =>
+                                setComposerPopover((p) => (p === "reasoning" ? "none" : "reasoning"))
+                              }
+                              title="Select reasoning effort for next turns"
+                            >
+                              <Brain size={12} style={{ flexShrink: 0 }} />
+                              <span>
+                                {activeEffort
+                                  ? activeEffort.charAt(0).toUpperCase() + activeEffort.slice(1)
+                                  : "Reasoning"}
+                              </span>
+                            </button>
+
+                            {composerPopover === "reasoning" && (
+                              <div className="composer-popover composer-popover-left reasoning-popover">
+                                <div className="chat-options-header">
+                                  <span>Reasoning Mode</span>
+                                </div>
+                                <button
+                                  className={`model-opt-btn ${!selectedSession.effort ? "active" : ""}`}
+                                  onClick={() => void handleQuickEffortSelect("")}
+                                >
+                                  <span>Default</span>
+                                  {!selectedSession.effort && <Check size={12} />}
+                                </button>
+                                {effortChoices.map((lvl) => (
                                   <button
-                                    className="btn btn-ghost btn-icon"
-                                    style={{ padding: 2 }}
-                                    onClick={() =>
-                                      void loadSessionContext(selectedSession.session_id)
-                                    }
-                                    title="Refresh context telemetry"
+                                    key={lvl}
+                                    className={`model-opt-btn ${
+                                      selectedSession.effort === lvl ? "active" : ""
+                                    }`}
+                                    onClick={() => void handleQuickEffortSelect(lvl)}
                                   >
-                                    <RefreshCw size={12} />
+                                    <span>{lvl.charAt(0).toUpperCase() + lvl.slice(1)}</span>
+                                    {selectedSession.effort === lvl && <Check size={12} />}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Context Button + Pop-Out Context Inspector */}
+                          <div className="chat-options-anchor">
+                            <button
+                              className={`composer-chip-btn ${
+                                composerPopover === "context" ? "open" : ""
+                              }`}
+                              onClick={() => {
+                                const next = composerPopover === "context" ? "none" : "context";
+                                setComposerPopover(next);
+                                if (next === "context") {
+                                  void loadSessionContext(selectedSession.session_id);
+                                }
+                              }}
+                              title="Inspect live context window details from this agent"
+                            >
+                              <Gauge size={12} style={{ flexShrink: 0 }} />
+                              <span>Context</span>
+                              {ctx?.available && (
+                                <>
+                                  <span className="ctx-mini-bar">
+                                    <span
+                                      className={`ctx-mini-fill ${ctxColorClass}`}
+                                      style={{ width: `${ctxFillPct}%` }}
+                                    />
+                                  </span>
+                                  <span className={`ctx-pct-label ${ctxColorClass}`}>
+                                    {ctxPct.toFixed(0)}%
+                                  </span>
+                                </>
+                              )}
+                            </button>
+
+                            {composerPopover === "context" && (
+                              <div className="composer-popover composer-popover-left ctx-popover">
+                                <div className="chat-options-header">
+                                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                    <Gauge size={13} />
+                                    Context Details
+                                  </span>
+                                  <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                    <span className="badge badge-state-running">1M MAX</span>
+                                    <button
+                                      className="btn btn-ghost btn-icon"
+                                      style={{ padding: 2 }}
+                                      onClick={() =>
+                                        void loadSessionContext(selectedSession.session_id)
+                                      }
+                                      title="Refresh context telemetry"
+                                    >
+                                      <RefreshCw size={12} />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div>
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      justifyContent: "space-between",
+                                      fontSize: 12,
+                                      fontFamily: "var(--font-mono)",
+                                      marginBottom: 5,
+                                    }}
+                                  >
+                                    <span>
+                                      {ctx?.available
+                                        ? `${ctx.context_used.toLocaleString()} / ${ctx.context_limit.toLocaleString()}`
+                                        : `0 / ${(ctx?.context_limit || 1_000_000).toLocaleString()}`}
+                                    </span>
+                                    <strong className={`ctx-pct-label ${ctxColorClass}`}>
+                                      {ctx?.available ? `${ctx.context_percent.toFixed(1)}%` : "—"}
+                                    </strong>
+                                  </div>
+                                  <div className="ctx-bar-track">
+                                    <div
+                                      className={`ctx-bar-fill ${ctxColorClass}`}
+                                      style={{ width: `${ctxFillPct}%` }}
+                                    />
+                                    <span className="ctx-bar-tick" style={{ left: "70%" }} title="70% yellow threshold" />
+                                    <span className="ctx-bar-tick" style={{ left: "90%" }} title="90% red threshold" />
+                                  </div>
+                                </div>
+
+                                <div className="ctx-grid">
+                                  <div className="ctx-stat">
+                                    <span className="ctx-stat-k">Context Used</span>
+                                    <span className="ctx-stat-v">
+                                      {ctx?.available ? formatCompactTokens(ctx.context_used) : "—"}
+                                    </span>
+                                  </div>
+                                  <div className="ctx-stat">
+                                    <span className="ctx-stat-k">Remaining</span>
+                                    <span className="ctx-stat-v">
+                                      {ctx?.available
+                                        ? formatCompactTokens(ctx.remaining_tokens)
+                                        : "1.00M"}
+                                    </span>
+                                  </div>
+                                  <div className="ctx-stat">
+                                    <span className="ctx-stat-k">Cache Read</span>
+                                    <span className="ctx-stat-v">
+                                      {ctx?.available
+                                        ? `${formatCompactTokens(ctx.cache_read_tokens)} (${ctx.cache_hit_percent}%)`
+                                        : "—"}
+                                    </span>
+                                  </div>
+                                  <div className="ctx-stat">
+                                    <span className="ctx-stat-k">Fresh Input</span>
+                                    <span className="ctx-stat-v">
+                                      {ctx?.available ? ctx.input_tokens.toLocaleString() : "—"}
+                                    </span>
+                                  </div>
+                                  <div className="ctx-stat">
+                                    <span className="ctx-stat-k">Last Output</span>
+                                    <span className="ctx-stat-v">
+                                      {ctx?.available ? ctx.output_tokens.toLocaleString() : "—"}
+                                    </span>
+                                  </div>
+                                  <div className="ctx-stat">
+                                    <span className="ctx-stat-k">
+                                      {ctx?.cache_creation_tokens
+                                        ? "Cache Created"
+                                        : ctx?.thinking_tokens
+                                        ? "Thinking Tok"
+                                        : "Steps"}
+                                    </span>
+                                    <span className="ctx-stat-v">
+                                      {ctx?.cache_creation_tokens
+                                        ? ctx.cache_creation_tokens.toLocaleString()
+                                        : ctx?.thinking_tokens
+                                        ? ctx.thinking_tokens.toLocaleString()
+                                        : ctx?.steps_count || "—"}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="ctx-meta-list">
+                                  <div className="ctx-meta-row">
+                                    <span className="ctx-meta-k">Model Type</span>
+                                    <span className="ctx-meta-v">{providerLabel}</span>
+                                  </div>
+                                  <div className="ctx-meta-row">
+                                    <span className="ctx-meta-k">Model ID</span>
+                                    <span className="ctx-meta-v" title={ctx?.effective_model || ""}>
+                                      {ctx?.effective_model || selectedSession.model || "session default"}
+                                    </span>
+                                  </div>
+                                  <div className="ctx-meta-row">
+                                    <span className="ctx-meta-k">Reasoning</span>
+                                    <span className="ctx-meta-v">{activeEffort || "default"}</span>
+                                  </div>
+                                  <div className="ctx-meta-row">
+                                    <span className="ctx-meta-k">Context Policy</span>
+                                    <span className="ctx-meta-v">1,000,000 (Max Enforced)</span>
+                                  </div>
+                                  {ctx && ctx.transcript_bytes > 0 && (
+                                    <div className="ctx-meta-row">
+                                      <span className="ctx-meta-k">Transcript</span>
+                                      <span className="ctx-meta-v">
+                                        {formatBytes(ctx.transcript_bytes)}
+                                        {ctx.steps_count ? ` · ${ctx.steps_count} steps` : ""}
+                                      </span>
+                                    </div>
+                                  )}
+                                  {ctx?.git_branch && (
+                                    <div className="ctx-meta-row">
+                                      <span className="ctx-meta-k">Git Branch</span>
+                                      <span className="ctx-meta-v">{ctx.git_branch}</span>
+                                    </div>
+                                  )}
+                                  {ctx?.service_tier && (
+                                    <div className="ctx-meta-row">
+                                      <span className="ctx-meta-k">Tier / Stop</span>
+                                      <span className="ctx-meta-v">
+                                        {ctx.service_tier}
+                                        {ctx.stop_reason ? ` · ${ctx.stop_reason}` : ""}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="composer-footer-right">
+                          {/* Chat Options Popover Button */}
+                          <div className="chat-options-anchor">
+                            <button
+                              className={`btn btn-sm ${
+                                composerPopover === "options" ||
+                                chatSettings.collapseEnabled ||
+                                chatSettings.hideEnabled
+                                  ? ""
+                                  : "btn-ghost"
+                              }`}
+                              onClick={() =>
+                                setComposerPopover((p) => (p === "options" ? "none" : "options"))
+                              }
+                              title="Chat display options (collapse/hide older messages, font style & size)"
+                            >
+                              <Settings2 size={13} />
+                            </button>
+
+                            {composerPopover === "options" && (
+                              <div className="chat-options-popover">
+                                <div className="chat-options-header">
+                                  <span>Chat Options</span>
+                                  <button
+                                    className="btn btn-sm btn-ghost"
+                                    style={{ padding: "2px 6px", fontSize: 11 }}
+                                    onClick={handleShowAllMessages}
+                                    title="Show and expand all messages in this chat"
+                                  >
+                                    <Eye size={11} />
+                                    Show All
                                   </button>
                                 </div>
-                              </div>
 
-                              <div>
-                                <div
-                                  style={{
-                                    display: "flex",
-                                    justifyContent: "space-between",
-                                    fontSize: 12,
-                                    fontFamily: "var(--font-mono)",
-                                    marginBottom: 5,
-                                  }}
-                                >
-                                  <span>
-                                    {ctx?.available
-                                      ? `${ctx.context_used.toLocaleString()} / ${ctx.context_limit.toLocaleString()}`
-                                      : `0 / ${(ctx?.context_limit || 1_000_000).toLocaleString()}`}
-                                  </span>
-                                  <strong className={`ctx-pct-label ${ctxColorClass}`}>
-                                    {ctx?.available ? `${ctx.context_percent.toFixed(1)}%` : "—"}
-                                  </strong>
-                                </div>
-                                <div className="ctx-bar-track">
-                                  <div
-                                    className={`ctx-bar-fill ${ctxColorClass}`}
-                                    style={{ width: `${ctxFillPct}%` }}
-                                  />
-                                  <span className="ctx-bar-tick" style={{ left: "70%" }} title="70% yellow threshold" />
-                                  <span className="ctx-bar-tick" style={{ left: "90%" }} title="90% red threshold" />
-                                </div>
-                              </div>
+                                <div className="chat-opt-row">
+                                  <span className="chat-opt-label">Message Age Filters</span>
+                                  <div className="chat-opt-row-inline">
+                                    <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={chatSettings.collapseEnabled}
+                                        onChange={(e) =>
+                                          updateChatSettings({ collapseEnabled: e.target.checked })
+                                        }
+                                      />
+                                      <span>Collapse older than</span>
+                                    </label>
+                                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={10080}
+                                        className="input chat-opt-num"
+                                        value={chatSettings.collapseOlderMinutes}
+                                        onChange={(e) =>
+                                          updateChatSettings({
+                                            collapseOlderMinutes: Math.max(1, Number(e.target.value) || 1),
+                                          })
+                                        }
+                                      />
+                                      <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
+                                    </div>
+                                  </div>
 
-                              <div className="ctx-grid">
-                                <div className="ctx-stat">
-                                  <span className="ctx-stat-k">Context Used</span>
-                                  <span className="ctx-stat-v">
-                                    {ctx?.available ? formatCompactTokens(ctx.context_used) : "—"}
-                                  </span>
+                                  <div className="chat-opt-row-inline">
+                                    <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                      <input
+                                        type="checkbox"
+                                        checked={chatSettings.hideEnabled}
+                                        onChange={(e) =>
+                                          updateChatSettings({ hideEnabled: e.target.checked })
+                                        }
+                                      />
+                                      <span>Hide older than</span>
+                                    </label>
+                                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={10080}
+                                        className="input chat-opt-num"
+                                        value={chatSettings.hideOlderMinutes}
+                                        onChange={(e) =>
+                                          updateChatSettings({
+                                            hideOlderMinutes: Math.max(1, Number(e.target.value) || 1),
+                                          })
+                                        }
+                                      />
+                                      <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
+                                    </div>
+                                  </div>
                                 </div>
-                                <div className="ctx-stat">
-                                  <span className="ctx-stat-k">Remaining</span>
-                                  <span className="ctx-stat-v">
-                                    {ctx?.available
-                                      ? formatCompactTokens(ctx.remaining_tokens)
-                                      : "1.00M"}
-                                  </span>
-                                </div>
-                                <div className="ctx-stat">
-                                  <span className="ctx-stat-k">Cache Read</span>
-                                  <span className="ctx-stat-v">
-                                    {ctx?.available
-                                      ? `${formatCompactTokens(ctx.cache_read_tokens)} (${ctx.cache_hit_percent}%)`
-                                      : "—"}
-                                  </span>
-                                </div>
-                                <div className="ctx-stat">
-                                  <span className="ctx-stat-k">Fresh Input</span>
-                                  <span className="ctx-stat-v">
-                                    {ctx?.available ? ctx.input_tokens.toLocaleString() : "—"}
-                                  </span>
-                                </div>
-                                <div className="ctx-stat">
-                                  <span className="ctx-stat-k">Last Output</span>
-                                  <span className="ctx-stat-v">
-                                    {ctx?.available ? ctx.output_tokens.toLocaleString() : "—"}
-                                  </span>
-                                </div>
-                                <div className="ctx-stat">
-                                  <span className="ctx-stat-k">
-                                    {ctx?.cache_creation_tokens
-                                      ? "Cache Created"
-                                      : ctx?.thinking_tokens
-                                      ? "Thinking Tok"
-                                      : "Steps"}
-                                  </span>
-                                  <span className="ctx-stat-v">
-                                    {ctx?.cache_creation_tokens
-                                      ? ctx.cache_creation_tokens.toLocaleString()
-                                      : ctx?.thinking_tokens
-                                      ? ctx.thinking_tokens.toLocaleString()
-                                      : ctx?.steps_count || "—"}
-                                  </span>
-                                </div>
-                              </div>
 
-                              <div className="ctx-meta-list">
-                                <div className="ctx-meta-row">
-                                  <span className="ctx-meta-k">Model Type</span>
-                                  <span className="ctx-meta-v">{providerLabel}</span>
+                                <div className="chat-opt-row">
+                                  <span className="chat-opt-label">Font Style</span>
+                                  <div className="chat-opt-segmented">
+                                    {(["sans", "mono", "serif"] as ChatFontFamily[]).map((ff) => (
+                                      <button
+                                        key={ff}
+                                        className={`chat-opt-seg-btn ${
+                                          chatSettings.fontFamily === ff ? "active" : ""
+                                        }`}
+                                        onClick={() => updateChatSettings({ fontFamily: ff })}
+                                      >
+                                        {ff === "sans" ? "Sans" : ff === "mono" ? "Mono" : "Serif"}
+                                      </button>
+                                    ))}
+                                  </div>
                                 </div>
-                                <div className="ctx-meta-row">
-                                  <span className="ctx-meta-k">Model ID</span>
-                                  <span className="ctx-meta-v" title={ctx?.effective_model || ""}>
-                                    {ctx?.effective_model || selectedSession.model || "session default"}
-                                  </span>
+
+                                <div className="chat-opt-row">
+                                  <span className="chat-opt-label">Font Size</span>
+                                  <div className="chat-opt-segmented">
+                                    {(
+                                      [
+                                        ["sm", "S"],
+                                        ["md", "M"],
+                                        ["lg", "L"],
+                                        ["xl", "XL"],
+                                      ] as Array<[ChatFontSize, string]>
+                                    ).map(([sz, label]) => (
+                                      <button
+                                        key={sz}
+                                        className={`chat-opt-seg-btn ${
+                                          chatSettings.fontSize === sz ? "active" : ""
+                                        }`}
+                                        onClick={() => updateChatSettings({ fontSize: sz })}
+                                      >
+                                        {label}
+                                      </button>
+                                    ))}
+                                  </div>
                                 </div>
-                                <div className="ctx-meta-row">
-                                  <span className="ctx-meta-k">Reasoning</span>
-                                  <span className="ctx-meta-v">{activeEffort || "default"}</span>
-                                </div>
-                                <div className="ctx-meta-row">
-                                  <span className="ctx-meta-k">Context Policy</span>
-                                  <span className="ctx-meta-v">1,000,000 (Max Enforced)</span>
-                                </div>
-                                {ctx && ctx.transcript_bytes > 0 && (
-                                  <div className="ctx-meta-row">
-                                    <span className="ctx-meta-k">Transcript</span>
-                                    <span className="ctx-meta-v">
-                                      {formatBytes(ctx.transcript_bytes)}
-                                      {ctx.steps_count ? ` · ${ctx.steps_count} steps` : ""}
+
+                                <div className="chat-opt-row">
+                                  <span className="chat-opt-label">Desktop Alerts</span>
+                                  <label className="chat-opt-row-inline" style={{ cursor: "pointer" }}>
+                                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                      <Bell size={12} />
+                                      Notify on turn done &amp; NATS msgs
                                     </span>
-                                  </div>
-                                )}
-                                {ctx?.git_branch && (
-                                  <div className="ctx-meta-row">
-                                    <span className="ctx-meta-k">Git Branch</span>
-                                    <span className="ctx-meta-v">{ctx.git_branch}</span>
-                                  </div>
-                                )}
-                                {ctx?.service_tier && (
-                                  <div className="ctx-meta-row">
-                                    <span className="ctx-meta-k">Tier / Stop</span>
-                                    <span className="ctx-meta-v">
-                                      {ctx.service_tier}
-                                      {ctx.stop_reason ? ` · ${ctx.stop_reason}` : ""}
-                                    </span>
-                                  </div>
-                                )}
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(chatSettings.notificationsEnabled)}
+                                      onChange={async (e) => {
+                                        const on = e.target.checked;
+                                        if (on) {
+                                          await requestNotificationPermission();
+                                        }
+                                        updateChatSettings({ notificationsEnabled: on });
+                                      }}
+                                    />
+                                  </label>
+                                </div>
                               </div>
-                            </div>
+                            )}
+                          </div>
+
+                          {isStreaming && (
+                            <>
+                              <button className="btn btn-sm btn-stop" onClick={handleStop} title="Stop active turn">
+                                <Square size={12} />
+                                Stop
+                              </button>
+                              <button
+                                className="btn btn-sm btn-steer"
+                                onClick={() => void handleSteer()}
+                                disabled={
+                                  (!prompt.trim() && pendingAttachments.length === 0) ||
+                                  selectedSession.desired_state === "stopped"
+                                }
+                                title="Interrupt current turn and redirect immediately (Ctrl+Enter)"
+                              >
+                                <Navigation size={12} />
+                                Steer
+                              </button>
+                            </>
                           )}
-                        </div>
-
-                        {/* Chat Options Popover Button */}
-                        <div className="chat-options-anchor">
                           <button
-                            className={`btn btn-sm ${
-                              composerPopover === "options" ||
-                              chatSettings.collapseEnabled ||
-                              chatSettings.hideEnabled
-                                ? ""
-                                : "btn-ghost"
-                            }`}
-                            onClick={() =>
-                              setComposerPopover((p) => (p === "options" ? "none" : "options"))
+                            className="btn btn-sm btn-primary composer-send-btn"
+                            onClick={handleSubmitOrQueue}
+                            disabled={
+                              (!prompt.trim() && pendingAttachments.length === 0) ||
+                              selectedSession.desired_state === "stopped"
                             }
-                            title="Chat display options (collapse/hide older messages, font style & size)"
+                            title={isStreaming ? "Queue message for next turn (Enter)" : "Send message (Enter)"}
                           >
-                            <Settings2 size={13} />
+                            {isStreaming ? <ListEnd size={12} /> : <Send size={12} />}
+                            {isStreaming ? "Queue" : "Send"}
                           </button>
-
-                          {composerPopover === "options" && (
-                            <div className="chat-options-popover">
-                          <div className="chat-options-header">
-                            <span>Chat Options</span>
-                            <button
-                              className="btn btn-sm btn-ghost"
-                              style={{ padding: "2px 6px", fontSize: 11 }}
-                              onClick={handleShowAllMessages}
-                              title="Show and expand all messages in this chat"
-                            >
-                              <Eye size={11} />
-                              Show All
-                            </button>
-                          </div>
-
-                          <div className="chat-opt-row">
-                            <span className="chat-opt-label">Message Age Filters</span>
-                            <div className="chat-opt-row-inline">
-                              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={chatSettings.collapseEnabled}
-                                  onChange={(e) =>
-                                    updateChatSettings({ collapseEnabled: e.target.checked })
-                                  }
-                                />
-                                <span>Collapse older than</span>
-                              </label>
-                              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={10080}
-                                  className="input chat-opt-num"
-                                  value={chatSettings.collapseOlderMinutes}
-                                  onChange={(e) =>
-                                    updateChatSettings({
-                                      collapseOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                                    })
-                                  }
-                                />
-                                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
-                              </div>
-                            </div>
-
-                            <div className="chat-opt-row-inline">
-                              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                                <input
-                                  type="checkbox"
-                                  checked={chatSettings.hideEnabled}
-                                  onChange={(e) =>
-                                    updateChatSettings({ hideEnabled: e.target.checked })
-                                  }
-                                />
-                                <span>Hide older than</span>
-                              </label>
-                              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={10080}
-                                  className="input chat-opt-num"
-                                  value={chatSettings.hideOlderMinutes}
-                                  onChange={(e) =>
-                                    updateChatSettings({
-                                      hideOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                                    })
-                                  }
-                                />
-                                <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="chat-opt-row">
-                            <span className="chat-opt-label">Font Style</span>
-                            <div className="chat-opt-segmented">
-                              {(["sans", "mono", "serif"] as ChatFontFamily[]).map((ff) => (
-                                <button
-                                  key={ff}
-                                  className={`chat-opt-seg-btn ${
-                                    chatSettings.fontFamily === ff ? "active" : ""
-                                  }`}
-                                  onClick={() => updateChatSettings({ fontFamily: ff })}
-                                >
-                                  {ff === "sans" ? "Sans" : ff === "mono" ? "Mono" : "Serif"}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="chat-opt-row">
-                            <span className="chat-opt-label">Font Size</span>
-                            <div className="chat-opt-segmented">
-                              {(
-                                [
-                                  ["sm", "S"],
-                                  ["md", "M"],
-                                  ["lg", "L"],
-                                  ["xl", "XL"],
-                                ] as Array<[ChatFontSize, string]>
-                              ).map(([sz, label]) => (
-                                <button
-                                  key={sz}
-                                  className={`chat-opt-seg-btn ${
-                                    chatSettings.fontSize === sz ? "active" : ""
-                                  }`}
-                                  onClick={() => updateChatSettings({ fontSize: sz })}
-                                >
-                                  {label}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="chat-opt-row">
-                            <span className="chat-opt-label">Desktop Alerts</span>
-                            <label className="chat-opt-row-inline" style={{ cursor: "pointer" }}>
-                              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                                <Bell size={12} />
-                                Notify on turn done &amp; NATS msgs
-                              </span>
-                              <input
-                                type="checkbox"
-                                checked={Boolean(chatSettings.notificationsEnabled)}
-                                onChange={async (e) => {
-                                  const on = e.target.checked;
-                                  if (on) {
-                                    await requestNotificationPermission();
-                                  }
-                                  updateChatSettings({ notificationsEnabled: on });
-                                }}
-                              />
-                            </label>
-                          </div>
                         </div>
-                      )}
-                    </div>
-
-                    {isStreaming && (
-                      <>
-                        <button className="btn btn-sm btn-stop" onClick={handleStop}>
-                          <Square size={12} />
-                          Stop
-                        </button>
-                        <button
-                          className="btn btn-sm btn-steer"
-                          onClick={() => void handleSteer()}
-                          disabled={
-                            (!prompt.trim() && pendingAttachments.length === 0) ||
-                            selectedSession.desired_state === "stopped"
-                          }
-                          title="Interrupt current turn and redirect immediately (Ctrl+Enter)"
-                        >
-                          <Navigation size={12} />
-                          Steer
-                        </button>
                       </>
-                    )}
-                    <button
-                      className="btn btn-sm btn-primary"
-                      onClick={handleSubmitOrQueue}
-                      disabled={
-                        (!prompt.trim() && pendingAttachments.length === 0) ||
-                        selectedSession.desired_state === "stopped"
-                      }
-                    >
-                      {isStreaming ? <ListEnd size={12} /> : <Send size={12} />}
-                      {isStreaming ? "Queue" : "Send"}
-                    </button>
-                      </div>
                     );
                   })()}
                 </div>

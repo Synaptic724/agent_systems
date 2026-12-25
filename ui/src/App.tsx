@@ -603,7 +603,7 @@ export default function App() {
         {/* Inner Workspace Window Frame */}
         <div className="inner-window-wrap">
           <div className="inner-window-frame">
-            <div style={{ display: view === "agentwatch" ? "flex" : "none", flex: 1, minHeight: 0 }}>
+            <div style={{ display: view === "agentwatch" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
               <AgentWatch
                 refreshTick={refreshTick}
                 chatSettings={chatSettings}
@@ -614,7 +614,7 @@ export default function App() {
                 onMenuCommandHandled={() => setMenuCmd(null)}
               />
             </div>
-            <div style={{ display: view === "messagehub" ? "flex" : "none", flex: 1, minHeight: 0 }}>
+            <div style={{ display: view === "messagehub" ? "flex" : "none", flex: 1, minHeight: 0, minWidth: 0 }}>
               <MessageHub
                 refreshTick={refreshTick}
                 focusDm={focusDm}
