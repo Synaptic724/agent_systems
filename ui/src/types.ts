@@ -11,6 +11,7 @@ export interface ChatSettings {
   hideOlderMinutes: number;
   fontFamily: ChatFontFamily;
   fontSize: ChatFontSize;
+  notificationsEnabled: boolean;
 }
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
@@ -20,6 +21,7 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   hideOlderMinutes: 120,
   fontFamily: "sans",
   fontSize: "md",
+  notificationsEnabled: false,
 };
 
 export interface HealthResponse {
@@ -85,12 +87,38 @@ export interface AttachmentItem {
   url: string;
 }
 
+export interface TurnStats {
+  input_tokens?: number;
+  output_tokens?: number;
+  total_tokens?: number;
+  duration_seconds?: number;
+  cost_usd?: number;
+}
+
+export interface PinnedMessage {
+  pin_id: string;
+  session_id: string;
+  turn_key: string;
+  role: string;
+  excerpt: string;
+  full_text: string;
+  created_at: string;
+}
+
+export interface GroupNotes {
+  group_id: string;
+  content: string;
+  updated_by: string;
+  updated_at: string;
+}
+
 export interface TranscriptTurn {
   role: "user" | "assistant";
   text: string;
   tools: string[];
   attachments?: AttachmentItem[];
   model?: string;
+  stats?: TurnStats;
   timestamp?: string;
   streaming?: boolean;
   error?: boolean;
@@ -186,6 +214,7 @@ export interface StreamTurnEvent {
   status?: string;
   session_id?: string;
   turn_id?: string;
+  stats?: TurnStats;
   error?: string;
   exit_code?: number;
   stopped?: boolean;

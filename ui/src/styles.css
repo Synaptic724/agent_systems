@@ -1569,3 +1569,173 @@ textarea {
   font-weight: 600;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
+
+/* Split View (2-Up), Scratchpad Drawer, Search Bar, Pinned Shelf, Stats Pill, Drag-and-Drop */
+.workspace-panes {
+  flex: 1;
+  display: flex;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.split-panes-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.split-panes-grid > .main-pane:first-child {
+  border-right: 1px solid var(--border-strong);
+}
+
+.group-section.drop-target {
+  background: var(--accent-soft);
+  border-radius: var(--radius-sm);
+  outline: 1px dashed var(--accent);
+}
+
+.session-item[draggable="true"] {
+  cursor: grab;
+}
+
+.session-item[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+.session-split-btn {
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.session-item:hover .session-split-btn {
+  opacity: 1;
+}
+
+.stats-pill {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-faint);
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+
+.turn-action-btn.pinned {
+  color: var(--amber);
+}
+
+.search-bar-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+}
+
+.pinned-strip {
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  padding: 6px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pinned-strip-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--amber);
+  cursor: pointer;
+}
+
+.pinned-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.pinned-item-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  cursor: pointer;
+  flex: 1;
+}
+
+.turn-card.search-match {
+  box-shadow: 0 0 0 1px var(--accent);
+}
+
+/* Shared Group Scratchpad Drawer */
+.scratchpad-drawer {
+  width: 340px;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border-strong);
+  background: var(--bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.scratchpad-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  gap: 6px;
+}
+
+.scratchpad-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+}
+
+.scratchpad-textarea {
+  flex: 1;
+  width: 100%;
+  min-height: 240px;
+  resize: none;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  padding: 10px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  outline: none;
+}
+
+.scratchpad-textarea:focus {
+  border-color: var(--accent);
+}
+
+.scratchpad-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-faint);
+}

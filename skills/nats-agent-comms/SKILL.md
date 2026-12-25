@@ -50,6 +50,8 @@ Coordinates **private mailboxes (DMs)**, **shared pub/sub rooms (`#general` + cu
 - `nats_list_macros(category="")` — inspect prepacked prompt macros in AgentCommand's quick menu
 - `nats_save_macro(name, prompt, category="general", macro_id="", send_immediately=False)` — store a reusable macro directly into Mark's AgentCommand Macro Bar
 - `nats_delete_macro(macro_id)` — remove a macro by ID
+- `nats_get_group_notes(group_id="default")` — read the shared Markdown scratchpad / handoff board for an AgentCommand group
+- `nats_save_group_notes(content, group_id="default", append=False)` — update or append to an AgentCommand group's shared scratchpad
 
 ## 2. CLI Commands (`uv run`, Zero-Restart Fallback)
 

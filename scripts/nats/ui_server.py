@@ -135,6 +135,19 @@ class OpenNativeRequest(BaseModel):
     mode: str = Field(default="terminal", pattern="^(terminal|desktop)$")
 
 
+class PinCreateRequest(BaseModel):
+    turn_key: str = Field(min_length=1)
+    role: str = "assistant"
+    excerpt: str = ""
+    full_text: str = Field(min_length=1)
+
+
+class GroupNotesUpdateRequest(BaseModel):
+    content: str = ""
+    updated_by: str = "mark"
+    append: bool = False
+
+
 class AttachmentItem(BaseModel):
     name: str = ""
     path: str = ""
@@ -397,6 +410,50 @@ async def api_delete_group(group_id: str) -> dict[str, Any]:
     return {"ok": True, "deleted": deleted, "group_id": group_id}
 
 
+@app.get("/api/groups/{group_id}/notes")
+async def api_get_group_notes(group_id: str) -> dict[str, Any]:
+    notes = await asyncio.to_thread(store.get_group_notes, group_id)
+    return {"ok": True, "notes": notes}
+
+
+@app.put("/api/groups/{group_id}/notes")
+async def api_save_group_notes(group_id: str, req: GroupNotesUpdateRequest) -> dict[str, Any]:
+    notes = await asyncio.to_thread(
+        store.save_group_notes, group_id, req.content, req.updated_by, append=req.append
+    )
+    return {"ok": True, "notes": notes}
+
+
+# --- AgentWatch: Pinned / Starred Messages ---
+
+
+@app.get("/api/sessions/{session_id}/pins")
+async def api_list_pins(session_id: str) -> dict[str, Any]:
+    pins = await asyncio.to_thread(store.list_pins, session_id)
+    return {"ok": True, "pins": pins}
+
+
+@app.post("/api/sessions/{session_id}/pins")
+async def api_create_pin(session_id: str, req: PinCreateRequest) -> dict[str, Any]:
+    excerpt = req.excerpt.strip() or req.full_text.strip().replace("\n", " ")[:180]
+    pin = await asyncio.to_thread(
+        store.upsert_pin,
+        pin_id=f"pin_{uuid.uuid4().hex[:12]}",
+        session_id=session_id,
+        turn_key=req.turn_key,
+        role=req.role,
+        excerpt=excerpt,
+        full_text=req.full_text,
+    )
+    return {"ok": True, "pin": pin}
+
+
+@app.delete("/api/sessions/{session_id}/pins/{pin_id}")
+async def api_delete_pin(session_id: str, pin_id: str) -> dict[str, Any]:
+    deleted = await asyncio.to_thread(store.delete_pin, pin_id)
+    return {"ok": True, "deleted": deleted, "pin_id": pin_id}
+
+
 # --- AgentWatch: Discovery & Session Bindings ---
 
 
@@ -631,6 +688,7 @@ async def api_session_turn(session_id: str, req: TurnRequest) -> StreamingRespon
     async def event_stream():
         tools_used: list[str] = []
         text_parts: list[str] = []
+        turn_stats: dict[str, Any] = {}
         error_text = ""
         final_status = "done"
         resolved_sid = session_id
@@ -648,6 +706,8 @@ async def api_session_turn(session_id: str, req: TurnRequest) -> StreamingRespon
             effort=effort,
         ):
             etype = ev.get("type")
+            if isinstance(ev.get("stats"), dict) and ev["stats"]:
+                turn_stats.update(ev["stats"])
             if etype == "delta" and isinstance(ev.get("text"), str):
                 text_parts.append(ev["text"])
             elif etype == "tool" and ev.get("name"):
@@ -675,6 +735,7 @@ async def api_session_turn(session_id: str, req: TurnRequest) -> StreamingRespon
             response_text="".join(text_parts) or error_text,
             tools_used=tools_used,
             attachments=attachments,
+            stats=turn_stats,
             status=final_status,
         )
 

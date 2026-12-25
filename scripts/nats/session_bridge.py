@@ -80,6 +80,21 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
         elif otype == "result":
             res_text = obj.get("result")
             text_str = res_text if isinstance(res_text, str) else ""
+            stats: dict[str, Any] = {}
+            usage = obj.get("usage")
+            if isinstance(usage, dict):
+                in_tok = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
+                out_tok = int(usage.get("output_tokens") or 0)
+                if in_tok or out_tok:
+                    stats["input_tokens"] = in_tok
+                    stats["output_tokens"] = out_tok
+                    stats["total_tokens"] = in_tok + out_tok
+            dur_ms = obj.get("duration_ms")
+            if isinstance(dur_ms, (int, float)) and dur_ms > 0:
+                stats["duration_seconds"] = round(float(dur_ms) / 1000.0, 2)
+            cost = obj.get("total_cost_usd")
+            if isinstance(cost, (int, float)) and cost > 0:
+                stats["cost_usd"] = round(float(cost), 5)
             if bool(obj.get("is_error")):
                 if "not logged in" in text_str.lower() or "/login" in text_str.lower():
                     text_str = (
@@ -87,7 +102,7 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
                         "Claude Code CLI needs a one-time OAuth sign-in separate from Claude Desktop. "
                         "Click 'Login to Claude CLI' above (or run `claude.exe auth login` in PowerShell)."
                     )
-                events.append({"type": "error", "error": text_str or "Claude returned an error."})
+                events.append({"type": "error", "error": text_str or "Claude returned an error.", "stats": stats})
             else:
                 events.append(
                     {
@@ -95,6 +110,7 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
                         "text": text_str,
                         "is_error": False,
                         "session_id": sid or "",
+                        "stats": stats,
                     }
                 )
         return events
@@ -125,15 +141,29 @@ def _extract_stream_events(runtime: str, raw_line: str) -> list[dict[str, Any]]:
         cid = res.get("conversation_id") or ""
         resp_text = res.get("response") or ""
         status = str(res.get("status") or "")
+        stats = {}
+        usage = res.get("usage")
+        if isinstance(usage, dict):
+            in_tok = int(usage.get("input_tokens") or 0)
+            out_tok = int(usage.get("output_tokens") or 0)
+            tot_tok = int(usage.get("total_tokens") or (in_tok + out_tok))
+            if tot_tok:
+                stats["input_tokens"] = in_tok
+                stats["output_tokens"] = out_tok
+                stats["total_tokens"] = tot_tok
+        dur = res.get("duration_seconds")
+        if isinstance(dur, (int, float)) and dur > 0:
+            stats["duration_seconds"] = round(float(dur), 2)
         if status and status.upper() not in ("SUCCESS", "OK"):
             err_txt = str(res.get("error") or resp_text or f"agy status: {status}")
-            events.append({"type": "error", "error": err_txt})
+            events.append({"type": "error", "error": err_txt, "stats": stats})
         else:
             events.append(
                 {
                     "type": "result",
                     "text": resp_text if isinstance(resp_text, str) else "",
                     "session_id": str(cid),
+                    "stats": stats,
                 }
             )
         return events
@@ -319,6 +349,8 @@ class SessionBridge:
         emitted_delta = False
         emitted_error = False
         final_text_parts: list[str] = []
+        final_stats: dict[str, Any] = {}
+        t_start = asyncio.get_running_loop().time()
 
         try:
             assert proc.stdout is not None
@@ -328,6 +360,8 @@ class SessionBridge:
                     break
                 decoded = raw.decode("utf-8", errors="replace")
                 for ev in _extract_stream_events(runtime, decoded):
+                    if isinstance(ev.get("stats"), dict) and ev["stats"]:
+                        final_stats.update(ev["stats"])
                     if ev.get("type") == "error":
                         emitted_error = True
                     elif ev.get("type") == "delta" and ev.get("text"):
@@ -348,6 +382,10 @@ class SessionBridge:
                     yield ev
             await proc.wait()
             await stderr_task
+            if "duration_seconds" not in final_stats:
+                final_stats["duration_seconds"] = round(
+                    max(0.0, asyncio.get_running_loop().time() - t_start), 2
+                )
             if proc.returncode != 0 and not run.stopped and not emitted_error:
                 err_msg = "\n".join(stderr_chunks[-10:]).strip() or f"Process exited with code {proc.returncode}"
                 yield {"type": "error", "error": err_msg, "exit_code": proc.returncode}
@@ -357,6 +395,7 @@ class SessionBridge:
                 "exit_code": proc.returncode,
                 "stopped": run.stopped,
                 "text": "".join(final_text_parts),
+                "stats": final_stats,
             }
         finally:
             if not stderr_task.done():

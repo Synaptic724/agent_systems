@@ -114,6 +114,28 @@ CREATE TABLE IF NOT EXISTS agent_command.turns (
 );
 
 ALTER TABLE agent_command.turns ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE agent_command.turns ADD COLUMN IF NOT EXISTS stats JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE IF NOT EXISTS agent_command.pinned_messages (
+    pin_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    turn_key TEXT NOT NULL,
+    role TEXT NOT NULL,
+    excerpt TEXT NOT NULL,
+    full_text TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (session_id, turn_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_command_pins_session
+    ON agent_command.pinned_messages (session_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_command.group_notes (
+    group_id TEXT PRIMARY KEY REFERENCES agent_command.groups(group_id) ON DELETE CASCADE,
+    content TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT 'mark',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 CREATE INDEX IF NOT EXISTS idx_agent_command_turns_session
     ON agent_command.turns (session_id, created_at ASC);

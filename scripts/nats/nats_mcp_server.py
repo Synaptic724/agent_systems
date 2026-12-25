@@ -690,5 +690,28 @@ async def nats_delete_macro(macro_id: str) -> dict[str, Any]:
     return {"ok": True, "deleted": deleted, "macro_id": macro_id}
 
 
+# --- Shared Group Scratchpads (agent_command.group_notes) ---
+
+
+@mcp.tool()
+async def nats_get_group_notes(group_id: str = "default") -> dict[str, Any]:
+    """Read the shared Markdown scratchpad / handoff board for an AgentCommand group."""
+    await state.ensure_ready()
+    notes = await asyncio.to_thread(state.store.get_group_notes, group_id)
+    return {"ok": True, "notes": notes}
+
+
+@mcp.tool()
+async def nats_save_group_notes(
+    content: str, group_id: str = "default", append: bool = False
+) -> dict[str, Any]:
+    """Update or append to the shared Markdown scratchpad for an AgentCommand group."""
+    await state.ensure_ready()
+    notes = await asyncio.to_thread(
+        state.store.save_group_notes, group_id, content, SELF_ID, append=append
+    )
+    return {"ok": True, "notes": notes}
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")

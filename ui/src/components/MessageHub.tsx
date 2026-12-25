@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { sendDesktopNotification } from "../notify";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type { BoundSession, HubMessage, HubOverview } from "../types";
@@ -99,6 +100,17 @@ export function MessageHub({ refreshTick, onLiveEvent, onRelayToSession }: Props
         if (data.type === "message") {
           setLiveConnected(true);
           onLiveEventRef.current?.();
+          try {
+            const rawPrefs = window.localStorage.getItem("agentcommand.chat_settings");
+            const notifOn = Boolean(rawPrefs && JSON.parse(rawPrefs).notificationsEnabled);
+            const env = data.envelope || {};
+            if (notifOn && env.body && env.from !== "mark") {
+              const label = env.scope === "room" ? `#${env.room_id || "general"}` : `DM from ${env.from || "agent"}`;
+              sendDesktopNotification(`MessageHub · ${label}`, `${env.from || "agent"}: ${env.body}`, true);
+            }
+          } catch {
+            // ignore
+          }
           if (liveReloadTimer.current !== null) {
             window.clearTimeout(liveReloadTimer.current);
           }

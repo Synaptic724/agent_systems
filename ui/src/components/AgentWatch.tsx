@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
   ArrowDown,
+  Bell,
   Check,
   ChevronDown,
   ChevronRight,
+  Columns2,
   Copy,
   ExternalLink,
   Eye,
@@ -14,18 +16,23 @@ import {
   ListEnd,
   Megaphone,
   Navigation,
+  NotebookPen,
   Play,
   Plus,
   Quote,
   RefreshCw,
+  Search,
   Send,
   Settings2,
   SlidersHorizontal,
   Square,
+  Star,
   Trash2,
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { requestNotificationPermission, sendDesktopNotification } from "../notify";
+import { GroupScratchpad } from "./GroupScratchpad";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type { RelayPayload } from "../App";
@@ -38,10 +45,31 @@ import type {
   ChatSettings,
   ClaudeAuthStatus,
   DiscoveredSession,
+  PinnedMessage,
   RuntimeKind,
   TranscriptTurn,
+  TurnStats,
   UiGroup,
 } from "../types";
+
+function formatTurnStats(stats?: TurnStats): string {
+  if (!stats) return "";
+  const parts: string[] = [];
+  if (typeof stats.total_tokens === "number" && stats.total_tokens > 0) {
+    parts.push(
+      stats.total_tokens >= 1000
+        ? `${(stats.total_tokens / 1000).toFixed(1)}k tok`
+        : `${stats.total_tokens} tok`
+    );
+  }
+  if (typeof stats.duration_seconds === "number" && stats.duration_seconds > 0) {
+    parts.push(`${stats.duration_seconds.toFixed(1)}s`);
+  }
+  if (typeof stats.cost_usd === "number" && stats.cost_usd > 0) {
+    parts.push(`$${stats.cost_usd.toFixed(stats.cost_usd < 0.01 ? 4 : 2)}`);
+  }
+  return parts.join(" · ");
+}
 
 function loadInitialChatSettings(): ChatSettings {
   try {
@@ -149,6 +177,43 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
   const [showJumpLatest, setShowJumpLatest] = useState(false);
   const nearBottomRef = useRef(true);
   const chatOptionsRef = useRef<HTMLDivElement | null>(null);
+  const chatSettingsRef = useRef<ChatSettings>(chatSettings);
+  const sessionsRef = useRef<BoundSession[]>(sessions);
+
+  // Split View (2-Up), Group Scratchpad, In-Chat Search, Pinned Messages, Drag-and-Drop
+  const [splitSessionId, setSplitSessionId] = useState<string>("");
+  const [showScratchpad, setShowScratchpad] = useState(false);
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const [pinsBySession, setPinsBySession] = useState<Record<string, PinnedMessage[]>>({});
+  const [pinsExpanded, setPinsExpanded] = useState(true);
+  const [draggingSessionId, setDraggingSessionId] = useState<string>("");
+  const [dropGroupId, setDropGroupId] = useState<string>("");
+
+  useEffect(() => {
+    chatSettingsRef.current = chatSettings;
+  }, [chatSettings]);
+
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
+
+  // Ctrl+F opens in-chat search inside AgentWatch
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && selectedId) {
+        e.preventDefault();
+        setShowSearch(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 30);
+      } else if (e.key === "Escape" && showSearch) {
+        setShowSearch(false);
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectedId, showSearch]);
 
   // Hydrate chat_settings from Postgres on mount
   useEffect(() => {
@@ -257,6 +322,35 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
     () => sessions.find((s) => s.session_id === selectedId) || null,
     [sessions, selectedId]
   );
+
+  const splitSession = useMemo(
+    () =>
+      splitSessionId && splitSessionId !== selectedId
+        ? sessions.find((s) => s.session_id === splitSessionId) || null
+        : null,
+    [sessions, splitSessionId, selectedId]
+  );
+
+  const activeGroup = useMemo(() => {
+    const gid = selectedSession?.group_id || "default";
+    return groups.find((g) => g.group_id === gid) || groups[0] || null;
+  }, [groups, selectedSession]);
+
+  const loadPins = useCallback(async (sid: string) => {
+    if (!sid) return;
+    try {
+      const res = await api.listPins(sid);
+      setPinsBySession((prev) => ({ ...prev, [sid]: res.pins }));
+    } catch {
+      // ignore if backend not restarted yet
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedId) {
+      void loadPins(selectedId);
+    }
+  }, [selectedId, refreshTick, loadPins]);
 
   const turns = selectedId ? turnsBySession[selectedId] || [] : [];
   const isStreaming = selectedId ? Boolean(streamingBySession[selectedId]) : false;
@@ -378,6 +472,7 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
               role: "assistant",
               text: t.response_text,
               tools: t.tools_used || [],
+              stats: t.stats,
               timestamp: t.created_at,
               error: t.status === "error",
             });
@@ -415,6 +510,12 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
       loadTranscript(selectedId);
     }
   }, [selectedId, refreshTick, loadTranscript]);
+
+  useEffect(() => {
+    if (splitSessionId && splitSessionId !== selectedId && !streamingRef.current[splitSessionId]) {
+      loadTranscript(splitSessionId);
+    }
+  }, [splitSessionId, selectedId, refreshTick, loadTranscript]);
 
   useEffect(() => {
     if (scrollRef.current && nearBottomRef.current) {
@@ -512,11 +613,17 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                   list[list.length - 1] = {
                     ...last,
                     text: last.text || (ev.stopped ? "(stopped)" : "(no text response)"),
+                    stats: ev.stats || last.stats,
                     streaming: false,
                   };
                 }
                 return { ...prev, [sid]: list };
               });
+              if (!ev.stopped && chatSettingsRef.current.notificationsEnabled) {
+                const meta = sessionsRef.current.find((s) => s.session_id === sid);
+                const title = `${meta?.runtime === "claude" ? "Claude" : "Antigravity"} (${meta?.label || sid.slice(0, 8)}) finished`;
+                sendDesktopNotification(title, ev.text || "Turn completed.", true);
+              }
             }
           },
           controller.signal,
@@ -919,6 +1026,99 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
     setCollapsedTurns({});
   };
 
+  const sessionPins = selectedId ? pinsBySession[selectedId] || [] : [];
+  const pinMapByKey = useMemo(() => {
+    const m: Record<string, PinnedMessage> = {};
+    for (const p of sessionPins) m[p.turn_key] = p;
+    return m;
+  }, [sessionPins]);
+
+  const togglePinTurn = async (key: string, turn: TranscriptTurn) => {
+    if (!selectedId || !turn.text) return;
+    const existing = pinMapByKey[key];
+    try {
+      if (existing) {
+        await api.deletePin(selectedId, existing.pin_id);
+      } else {
+        await api.createPin(selectedId, {
+          turn_key: key,
+          role: turn.role,
+          excerpt: turn.text.replace(/\s+/g, " ").trim().slice(0, 180),
+          full_text: turn.text,
+        });
+      }
+      await loadPins(selectedId);
+    } catch (e) {
+      setSessionError(selectedId, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDropOnGroup = async (targetGroupId: string) => {
+    const sid = draggingSessionId;
+    setDraggingSessionId("");
+    setDropGroupId("");
+    if (!sid) return;
+    const targetSession = sessions.find((s) => s.session_id === sid);
+    if (!targetSession || targetSession.group_id === targetGroupId) return;
+    try {
+      await api.patchSession(sid, { group_id: targetGroupId });
+      await loadSidebar();
+    } catch (e) {
+      setGlobalError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleSplitGroup = (groupId: string) => {
+    const members = sessions.filter((s) => s.group_id === groupId);
+    if (members.length < 2) return;
+    setSelectedId(members[0].session_id);
+    setSplitSessionId(members[1].session_id);
+  };
+
+  const handleSendForSession = (sid: string) => {
+    const meta = sessions.find((s) => s.session_id === sid);
+    if (!meta) return;
+    const txt = (draftsBySession[sid] || "").trim();
+    const atts = attachmentsBySession[sid] || [];
+    if (!txt && atts.length === 0) return;
+    if (meta.desired_state === "stopped") {
+      setSessionError(sid, "Session is stopped. Click Start first.");
+      return;
+    }
+    setDraftsBySession((prev) => ({ ...prev, [sid]: "" }));
+    setAttachmentsBySession((prev) => ({ ...prev, [sid]: [] }));
+    if (streamingRef.current[sid]) {
+      const updated = [...(queuesRef.current[sid] || []), { text: txt, attachments: atts }];
+      queuesRef.current[sid] = updated;
+      setQueuesBySession((prev) => ({ ...prev, [sid]: updated }));
+      return;
+    }
+    void runTurnForSession(sid, txt, atts);
+  };
+
+  const handleStopSpecific = async (sid: string) => {
+    stoppedManuallyRef.current[sid] = true;
+    abortsRef.current[sid]?.abort();
+    try {
+      await api.stopSession(sid);
+      streamingRef.current[sid] = false;
+      setStreamingBySession((prev) => ({ ...prev, [sid]: false }));
+      await loadSidebar();
+    } catch (e) {
+      setSessionError(sid, e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const searchLower = showSearch ? searchQuery.trim().toLowerCase() : "";
+  const displayedTurns = useMemo(() => {
+    if (!searchLower) return visibleTurns;
+    return visibleTurns.filter(
+      ({ turn }) =>
+        turn.text.toLowerCase().includes(searchLower) ||
+        turn.tools.some((tool) => tool.toLowerCase().includes(searchLower))
+    );
+  }, [visibleTurns, searchLower]);
+
   const discoveredCounts = useMemo(() => {
     let claude = 0;
     let agy = 0;
@@ -981,8 +1181,24 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
           {groups.map((g) => {
             const members = sessions.filter((s) => s.group_id === g.group_id);
             const isCollapsed = Boolean(collapsed[g.group_id]);
+            const isDropTarget = dropGroupId === g.group_id;
             return (
-              <div className="group-section" key={g.group_id}>
+              <div
+                className={`group-section ${isDropTarget ? "drop-target" : ""}`}
+                key={g.group_id}
+                onDragOver={(e) => {
+                  if (!draggingSessionId) return;
+                  e.preventDefault();
+                  setDropGroupId(g.group_id);
+                }}
+                onDragLeave={() => {
+                  if (dropGroupId === g.group_id) setDropGroupId("");
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  void handleDropOnGroup(g.group_id);
+                }}
+              >
                 <div
                   className="group-header"
                   onClick={() =>
@@ -996,6 +1212,18 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                     <span className="group-count">{members.length}</span>
                   </div>
                   <div style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                    {members.length >= 2 && (
+                      <button
+                        className="btn btn-ghost btn-icon"
+                        title={`Open first 2 sessions in ${g.name} side-by-side`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSplitGroup(g.group_id);
+                        }}
+                      >
+                        <Columns2 size={12} />
+                      </button>
+                    )}
                     {members.length > 0 && (
                       <button
                         className="btn btn-ghost btn-icon"
@@ -1028,9 +1256,16 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                   members.map((s) => {
                     const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
                     const qLen = (queuesBySession[s.session_id] || []).length;
+                    const isInSplit = splitSessionId === s.session_id;
                     return (
                       <div
                         key={s.session_id}
+                        draggable
+                        onDragStart={() => setDraggingSessionId(s.session_id)}
+                        onDragEnd={() => {
+                          setDraggingSessionId("");
+                          setDropGroupId("");
+                        }}
                         className={`session-item ${s.session_id === selectedId ? "selected" : ""}`}
                         onClick={() => setSelectedId(s.session_id)}
                       >
@@ -1038,16 +1273,32 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                           <span className="session-name">
                             {s.label || s.discovered_title || s.session_id.slice(0, 12)}
                           </span>
-                          <span
-                            className={`dot ${
-                              sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
-                            }`}
-                            title={sBusy ? "Running turn" : s.desired_state}
-                          />
+                          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                            {s.session_id !== selectedId && (
+                              <button
+                                className="btn btn-ghost btn-icon session-split-btn"
+                                style={{ padding: 2 }}
+                                title={isInSplit ? "Close split pane" : "Open side-by-side in Split View"}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSplitSessionId(isInSplit ? "" : s.session_id);
+                                }}
+                              >
+                                <Columns2 size={11} />
+                              </button>
+                            )}
+                            <span
+                              className={`dot ${
+                                sBusy ? "pulse" : s.desired_state === "stopped" ? "err" : "ok"
+                              }`}
+                              title={sBusy ? "Running turn" : s.desired_state}
+                            />
+                          </div>
                         </div>
                         <div className="session-meta">
                           <span className={`badge badge-${s.runtime}`}>{s.runtime}</span>
                           <span>{s.session_id.slice(0, 8)}</span>
+                          {isInSplit && <span className="badge badge-room">split</span>}
                           {qLen > 0 && <span className="badge badge-state-busy">+{qLen} q</span>}
                         </div>
                       </div>
@@ -1100,8 +1351,10 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
         </div>
       </aside>
 
-      {/* Main Chat Pane */}
-      <main className="main-pane">
+      {/* Main Chat Pane(s) + Optional Split View + Optional Group Scratchpad */}
+      <div className="workspace-panes">
+        <div className={splitSession ? "split-panes-grid" : "workspace-panes"}>
+          <main className="main-pane">
         {selectedSession ? (
           <>
             <div className="pane-header">
@@ -1158,6 +1411,39 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                   ))}
                 </select>
 
+                <button
+                  className={`btn btn-sm ${showSearch ? "btn-primary" : ""}`}
+                  onClick={() => {
+                    setShowSearch((v) => !v);
+                    if (!showSearch) window.setTimeout(() => searchInputRef.current?.focus(), 30);
+                    else setSearchQuery("");
+                  }}
+                  title="Search inside this chat (Ctrl+F)"
+                >
+                  <Search size={13} />
+                </button>
+                <button
+                  className={`btn btn-sm ${splitSession ? "btn-primary" : ""}`}
+                  onClick={() => {
+                    if (splitSession) {
+                      setSplitSessionId("");
+                    } else {
+                      const other = sessions.find((s) => s.session_id !== selectedSession.session_id);
+                      if (other) setSplitSessionId(other.session_id);
+                    }
+                  }}
+                  disabled={sessions.length < 2}
+                  title="Toggle 2-up Side-by-Side Split View"
+                >
+                  <Columns2 size={13} />
+                </button>
+                <button
+                  className={`btn btn-sm ${showScratchpad ? "btn-primary" : ""}`}
+                  onClick={() => setShowScratchpad((v) => !v)}
+                  title="Toggle shared Group Scratchpad (synced with agents via MCP)"
+                >
+                  <NotebookPen size={13} />
+                </button>
                 <button
                   className="btn btn-sm"
                   onClick={() => openSessionSettings(selectedSession)}
@@ -1220,6 +1506,71 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
               </div>
             </div>
 
+            {showSearch && (
+              <div className="search-bar-strip">
+                <Search size={13} style={{ color: "var(--text-muted)" }} />
+                <input
+                  ref={searchInputRef}
+                  className="input"
+                  style={{ flex: 1, padding: "4px 8px", fontSize: 12.5 }}
+                  placeholder="Search messages or tool calls in this chat..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+                <span style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", color: "var(--text-muted)" }}>
+                  {searchLower ? `${displayedTurns.length} match${displayedTurns.length === 1 ? "" : "es"}` : `${visibleTurns.length} msgs`}
+                </span>
+                <button
+                  className="btn btn-ghost btn-icon"
+                  onClick={() => {
+                    setShowSearch(false);
+                    setSearchQuery("");
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            {sessionPins.length > 0 && (
+              <div className="pinned-strip">
+                <div
+                  className="pinned-strip-header"
+                  onClick={() => setPinsExpanded((v) => !v)}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                    <Star size={12} fill="currentColor" />
+                    Pinned ({sessionPins.length})
+                  </span>
+                  <span>{pinsExpanded ? "hide" : "show"}</span>
+                </div>
+                {pinsExpanded &&
+                  sessionPins.map((p) => (
+                    <div className="pinned-item" key={p.pin_id}>
+                      <span
+                        className="pinned-item-text"
+                        title={p.full_text}
+                        onClick={() => copyTurnText(p.pin_id, p.full_text)}
+                      >
+                        <strong>{p.role === "user" ? "You" : selectedSession.runtime}:</strong>{" "}
+                        {p.excerpt}
+                      </span>
+                      <button
+                        className="btn btn-ghost btn-icon"
+                        style={{ padding: 2 }}
+                        title="Unpin"
+                        onClick={async () => {
+                          await api.deletePin(selectedSession.session_id, p.pin_id).catch(() => {});
+                          await loadPins(selectedSession.session_id);
+                        }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+              </div>
+            )}
+
             <div
               className={`messages-container chat-font-${chatSettings.fontFamily} chat-size-${chatSettings.fontSize}`}
             >
@@ -1280,17 +1631,19 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                   </div>
                 )}
 
-                {visibleTurns.map(({ turn: t, key, isCollapsed }) => {
+                {displayedTurns.map(({ turn: t, key, isCollapsed }) => {
                   const previewLine = (t.text || (t.tools.length > 0 ? t.tools.join(", ") : "(screenshot)"))
                     .replace(/\s+/g, " ")
                     .trim();
                   const relTime = formatRelativeAge(t.timestamp, nowMs);
+                  const statsText = t.role === "assistant" ? formatTurnStats(t.stats) : "";
+                  const isPinned = Boolean(pinMapByKey[key]);
                   return (
                     <div
                       key={key}
                       className={`turn-card ${t.role} rt-${selectedSession.runtime} ${t.error ? "error" : ""} ${
                         isCollapsed ? "collapsed" : ""
-                      }`}
+                      } ${searchLower ? "search-match" : ""}`}
                       onClick={
                         isCollapsed
                           ? () => setCollapsedTurns((prev) => ({ ...prev, [key]: false }))
@@ -1316,6 +1669,9 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                             ? "Claude"
                             : "Antigravity"}
                           {t.streaming && <span className="badge badge-state-busy">streaming</span>}
+                          {statsText && !t.streaming && (
+                            <span className="stats-pill">{statsText}</span>
+                          )}
                           {isCollapsed && t.tools.length > 0 && (
                             <span className="tool-pill">{t.tools.length} tools</span>
                           )}
@@ -1325,6 +1681,16 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                           <div className="turn-actions">
                             {t.text && (
                               <>
+                                <button
+                                  className={`turn-action-btn ${isPinned ? "pinned" : ""}`}
+                                  title={isPinned ? "Unpin message" : "Star / Pin message"}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void togglePinTurn(key, t);
+                                  }}
+                                >
+                                  <Star size={11} fill={isPinned ? "currentColor" : "none"} />
+                                </button>
                                 <button
                                   className="turn-action-btn"
                                   title="Copy message"
@@ -1680,6 +2046,27 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
                               ))}
                             </div>
                           </div>
+
+                          <div className="chat-opt-row">
+                            <span className="chat-opt-label">Desktop Alerts</span>
+                            <label className="chat-opt-row-inline" style={{ cursor: "pointer" }}>
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                                <Bell size={12} />
+                                Notify on turn done &amp; NATS msgs
+                              </span>
+                              <input
+                                type="checkbox"
+                                checked={Boolean(chatSettings.notificationsEnabled)}
+                                onChange={async (e) => {
+                                  const on = e.target.checked;
+                                  if (on) {
+                                    await requestNotificationPermission();
+                                  }
+                                  updateChatSettings({ notificationsEnabled: on });
+                                }}
+                              />
+                            </label>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1733,7 +2120,180 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
             </button>
           </div>
         )}
-      </main>
+          </main>
+
+          {/* Secondary Side-by-Side Split View Pane */}
+          {splitSession && (() => {
+            const spId = splitSession.session_id;
+            const spTurns = turnsBySession[spId] || [];
+            const spStreaming = Boolean(streamingBySession[spId]);
+            const spDraft = draftsBySession[spId] || "";
+            return (
+              <main className="main-pane">
+                <div className="pane-header">
+                  <div className="pane-header-info">
+                    <div className="pane-title-row">
+                      <span className={`badge badge-${splitSession.runtime}`}>
+                        {splitSession.runtime}
+                      </span>
+                      <span className="pane-title">
+                        {splitSession.label || splitSession.discovered_title || "Split Session"}
+                      </span>
+                      <span
+                        className={`badge ${
+                          spStreaming || splitSession.busy
+                            ? "badge-state-busy"
+                            : splitSession.desired_state === "stopped"
+                            ? "badge-state-stopped"
+                            : "badge-state-running"
+                        }`}
+                      >
+                        {spStreaming || splitSession.busy ? "running turn" : splitSession.desired_state}
+                      </span>
+                    </div>
+                    <div className="pane-sub">
+                      <span>{spId.slice(0, 12)}</span>
+                      {splitSession.cwd && <span>· {splitSession.cwd}</span>}
+                    </div>
+                  </div>
+                  <div className="pane-actions">
+                    <select
+                      className="select"
+                      value={spId}
+                      onChange={(e) => setSplitSessionId(e.target.value)}
+                      title="Pick second session for Split View"
+                    >
+                      {sessions
+                        .filter((s) => s.session_id !== selectedId)
+                        .map((s) => (
+                          <option key={s.session_id} value={s.session_id}>
+                            [{s.runtime}] {s.label || s.session_id.slice(0, 10)}
+                          </option>
+                        ))}
+                    </select>
+                    <button
+                      className="btn btn-sm"
+                      onClick={() => loadTranscript(spId)}
+                      disabled={spStreaming}
+                      title="Reload split transcript"
+                    >
+                      <RefreshCw size={12} />
+                    </button>
+                    <button
+                      className="btn btn-sm btn-ghost"
+                      onClick={() => setSplitSessionId("")}
+                      title="Close Split View"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  className={`messages-container chat-font-${chatSettings.fontFamily} chat-size-${chatSettings.fontSize}`}
+                >
+                  <div className="messages-scroll">
+                    {errorsBySession[spId] && (
+                      <div className="inline-error">{errorsBySession[spId]}</div>
+                    )}
+                    {spTurns.map((t, idx) => {
+                      const statsText = t.role === "assistant" ? formatTurnStats(t.stats) : "";
+                      return (
+                        <div
+                          key={idx}
+                          className={`turn-card ${t.role} rt-${splitSession.runtime} ${t.error ? "error" : ""}`}
+                        >
+                          <div className="turn-header">
+                            <span className="turn-role">
+                              {t.role === "user"
+                                ? "You"
+                                : splitSession.runtime === "claude"
+                                ? "Claude"
+                                : "Antigravity"}
+                              {t.streaming && <span className="badge badge-state-busy">streaming</span>}
+                              {statsText && !t.streaming && (
+                                <span className="stats-pill">{statsText}</span>
+                              )}
+                            </span>
+                            {t.timestamp && (
+                              <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}>
+                                {formatRelativeAge(t.timestamp, nowMs)}
+                              </span>
+                            )}
+                          </div>
+                          {t.tools.length > 0 && (
+                            <div className="tool-pills">
+                              {t.tools.map((tool) => (
+                                <span key={tool} className="tool-pill">
+                                  {tool}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {t.text && <MarkdownBody text={t.text} />}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="composer-wrap">
+                  <div className="composer-box">
+                    <textarea
+                      className="composer-textarea"
+                      placeholder={`Message ${splitSession.label || splitSession.runtime} (split pane)...`}
+                      value={spDraft}
+                      disabled={splitSession.desired_state === "stopped"}
+                      onChange={(e) =>
+                        setDraftsBySession((prev) => ({ ...prev, [spId]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendForSession(spId);
+                        }
+                      }}
+                    />
+                    <div className="composer-footer">
+                      <span className="composer-hint">
+                        Split: {splitSession.runtime} · {spId.slice(0, 8)}
+                      </span>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        {spStreaming && (
+                          <button
+                            className="btn btn-sm btn-stop"
+                            onClick={() => void handleStopSpecific(spId)}
+                          >
+                            <Square size={12} />
+                            Stop
+                          </button>
+                        )}
+                        <button
+                          className="btn btn-sm btn-primary"
+                          onClick={() => handleSendForSession(spId)}
+                          disabled={!spDraft.trim() || splitSession.desired_state === "stopped"}
+                        >
+                          {spStreaming ? <ListEnd size={12} /> : <Send size={12} />}
+                          {spStreaming ? "Queue" : "Send"}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </main>
+            );
+          })()}
+        </div>
+
+        {/* Shared Group Scratchpad Drawer */}
+        {showScratchpad && activeGroup && (
+          <GroupScratchpad
+            group={activeGroup}
+            refreshTick={refreshTick}
+            onClose={() => setShowScratchpad(false)}
+          />
+        )}
+      </div>
 
       {/* New Group Modal */}
       {showGroupModal && (

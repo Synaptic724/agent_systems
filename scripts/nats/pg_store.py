@@ -144,6 +144,28 @@ CREATE TABLE IF NOT EXISTS agent_command.turns (
 );
 
 ALTER TABLE agent_command.turns ADD COLUMN IF NOT EXISTS attachments JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE agent_command.turns ADD COLUMN IF NOT EXISTS stats JSONB NOT NULL DEFAULT '{}'::jsonb;
+
+CREATE TABLE IF NOT EXISTS agent_command.pinned_messages (
+    pin_id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    turn_key TEXT NOT NULL,
+    role TEXT NOT NULL,
+    excerpt TEXT NOT NULL,
+    full_text TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (session_id, turn_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_command_pins_session
+    ON agent_command.pinned_messages (session_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_command.group_notes (
+    group_id TEXT PRIMARY KEY REFERENCES agent_command.groups(group_id) ON DELETE CASCADE,
+    content TEXT NOT NULL DEFAULT '',
+    updated_by TEXT NOT NULL DEFAULT 'mark',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 
 CREATE INDEX IF NOT EXISTS idx_agent_command_turns_session
     ON agent_command.turns (session_id, created_at ASC);
@@ -919,6 +941,7 @@ class PgMessageStore:
         response_text: str = "",
         tools_used: Optional[list[str]] = None,
         attachments: Optional[list[dict[str, str]]] = None,
+        stats: Optional[dict[str, object]] = None,
         status: str = "running",
     ) -> None:
         """Insert or update an AgentCommand-triggered turn record in Postgres."""
@@ -927,13 +950,14 @@ class PgMessageStore:
                 cur.execute(
                     """
                     INSERT INTO agent_command.turns (
-                        turn_id, session_id, runtime, prompt, response_text, tools_used, attachments, status, completed_at
+                        turn_id, session_id, runtime, prompt, response_text, tools_used, attachments, stats, status, completed_at
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CASE WHEN %s IN ('done','stopped','error') THEN now() ELSE NULL END)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, CASE WHEN %s IN ('done','stopped','error') THEN now() ELSE NULL END)
                     ON CONFLICT (turn_id) DO UPDATE SET
                         response_text = EXCLUDED.response_text,
                         tools_used = EXCLUDED.tools_used,
                         attachments = CASE WHEN jsonb_array_length(EXCLUDED.attachments) > 0 THEN EXCLUDED.attachments ELSE agent_command.turns.attachments END,
+                        stats = CASE WHEN EXCLUDED.stats <> '{}'::jsonb THEN EXCLUDED.stats ELSE agent_command.turns.stats END,
                         status = EXCLUDED.status,
                         completed_at = CASE WHEN EXCLUDED.status IN ('done','stopped','error') THEN now() ELSE agent_command.turns.completed_at END
                     """,
@@ -945,6 +969,7 @@ class PgMessageStore:
                         response_text,
                         Jsonb(tools_used or []),
                         Jsonb(attachments or []),
+                        Jsonb(stats or {}),
                         status,
                         status,
                     ),
@@ -1065,6 +1090,104 @@ class PgMessageStore:
             with conn.cursor() as cur:
                 cur.execute("DELETE FROM agent_command.macros WHERE macro_id = %s", (macro_id,))
                 return cur.rowcount > 0
+
+    # --- Pinned Messages (agent_command.pinned_messages) ---
+
+    def list_pins(self, session_id: str) -> list[dict[str, object]]:
+        """List starred/pinned messages for ``session_id``, newest first."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT * FROM agent_command.pinned_messages
+                    WHERE session_id = %s
+                    ORDER BY created_at DESC
+                    """,
+                    (session_id,),
+                )
+                return [_format_row(r) for r in cur.fetchall()]
+
+    def upsert_pin(
+        self,
+        *,
+        pin_id: str,
+        session_id: str,
+        turn_key: str,
+        role: str,
+        excerpt: str,
+        full_text: str,
+    ) -> dict[str, object]:
+        """Star/pin a message turn idempotently by ``(session_id, turn_key)``."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO agent_command.pinned_messages (
+                        pin_id, session_id, turn_key, role, excerpt, full_text
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (session_id, turn_key) DO UPDATE SET
+                        excerpt = EXCLUDED.excerpt,
+                        full_text = EXCLUDED.full_text
+                    RETURNING *
+                    """,
+                    (pin_id, session_id, turn_key, role, excerpt[:240], full_text),
+                )
+                return _format_row(cur.fetchone() or {})
+
+    def delete_pin(self, pin_id: str) -> bool:
+        """Remove a pinned message by ``pin_id``."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "DELETE FROM agent_command.pinned_messages WHERE pin_id = %s",
+                    (pin_id,),
+                )
+                return cur.rowcount > 0
+
+    # --- Shared Group Scratchpad (agent_command.group_notes) ---
+
+    def get_group_notes(self, group_id: str) -> dict[str, object]:
+        """Return the shared Markdown scratchpad for ``group_id``."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT * FROM agent_command.group_notes WHERE group_id = %s",
+                    (group_id,),
+                )
+                row = cur.fetchone()
+        if row is not None:
+            return _format_row(row)
+        return {
+            "group_id": group_id,
+            "content": "",
+            "updated_by": "",
+            "updated_at": "",
+        }
+
+    def save_group_notes(
+        self, group_id: str, content: str, updated_by: str = "mark", *, append: bool = False
+    ) -> dict[str, object]:
+        """Create or update the shared Markdown scratchpad for ``group_id``."""
+        final_content = content
+        if append:
+            existing = str(self.get_group_notes(group_id).get("content") or "")
+            final_content = f"{existing.rstrip()}\n\n{content.strip()}" if existing.strip() else content.strip()
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO agent_command.group_notes (group_id, content, updated_by, updated_at)
+                    VALUES (%s, %s, %s, now())
+                    ON CONFLICT (group_id) DO UPDATE SET
+                        content = EXCLUDED.content,
+                        updated_by = EXCLUDED.updated_by,
+                        updated_at = now()
+                    RETURNING *
+                    """,
+                    (group_id, final_content, updated_by.strip() or "mark"),
+                )
+                return _format_row(cur.fetchone() or {})
 
 
 if __name__ == "__main__":

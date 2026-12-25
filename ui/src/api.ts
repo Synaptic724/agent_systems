@@ -4,14 +4,17 @@ import type {
   ChatSettings,
   ClaudeAuthStatus,
   DiscoveredSession,
+  GroupNotes,
   HealthResponse,
   HubMessage,
   HubOverview,
   MacroRecord,
+  PinnedMessage,
   RuntimeKind,
   StreamTurnEvent,
   ThemeMode,
   TranscriptTurn,
+  TurnStats,
   UiGroup,
 } from "./types";
 
@@ -101,6 +104,43 @@ export const api = {
     jsonFetch<{ ok: boolean; deleted: boolean }>(`/api/groups/${encodeURIComponent(groupId)}`, {
       method: "DELETE",
     }),
+
+  getGroupNotes: (groupId: string) =>
+    jsonFetch<{ ok: boolean; notes: GroupNotes }>(
+      `/api/groups/${encodeURIComponent(groupId)}/notes`
+    ),
+
+  saveGroupNotes: (groupId: string, content: string, updatedBy = "mark") =>
+    jsonFetch<{ ok: boolean; notes: GroupNotes }>(
+      `/api/groups/${encodeURIComponent(groupId)}/notes`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ content, updated_by: updatedBy }),
+      }
+    ),
+
+  listPins: (sessionId: string) =>
+    jsonFetch<{ ok: boolean; pins: PinnedMessage[] }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/pins`
+    ),
+
+  createPin: (
+    sessionId: string,
+    payload: { turn_key: string; role: string; excerpt: string; full_text: string }
+  ) =>
+    jsonFetch<{ ok: boolean; pin: PinnedMessage }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/pins`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  deletePin: (sessionId: string, pinId: string) =>
+    jsonFetch<{ ok: boolean; deleted: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/pins/${encodeURIComponent(pinId)}`,
+      { method: "DELETE" }
+    ),
 
   discoverSessions: (limit = 50) =>
     jsonFetch<{
@@ -194,6 +234,7 @@ export const api = {
         response_text: string;
         tools_used: string[];
         attachments?: AttachmentItem[];
+        stats?: TurnStats;
         status: string;
         created_at: string;
       }>;

@@ -319,11 +319,28 @@ def _coalesce_turns(raw_turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 prev["timestamp"] = item["timestamp"]
             if item.get("model") and not prev.get("model"):
                 prev["model"] = item["model"]
+            # Merge token/duration stats across coalesced steps
+            st_in = item.get("stats") or {}
+            if isinstance(st_in, dict) and st_in:
+                p_st = prev.setdefault("stats", {})
+                for k in ("input_tokens", "output_tokens", "total_tokens"):
+                    if isinstance(st_in.get(k), (int, float)):
+                        p_st[k] = int(p_st.get(k, 0)) + int(st_in[k])
+                if isinstance(st_in.get("duration_seconds"), (int, float)):
+                    p_st["duration_seconds"] = round(
+                        float(p_st.get("duration_seconds", 0.0)) + float(st_in["duration_seconds"]), 2
+                    )
+                if isinstance(st_in.get("cost_usd"), (int, float)):
+                    p_st["cost_usd"] = round(
+                        float(p_st.get("cost_usd", 0.0)) + float(st_in["cost_usd"]), 5
+                    )
         else:
             entry = dict(item)
             entry["text"] = text
             entry["_raw_tools"] = list(tools)
             entry["attachments"] = attachments
+            if isinstance(item.get("stats"), dict) and item["stats"]:
+                entry["stats"] = dict(item["stats"])
             merged.append(entry)
 
     out: list[dict[str, Any]] = []
@@ -388,6 +405,15 @@ def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]
                     if isinstance(tc, dict) and tc.get("name"):
                         tools.append(str(tc["name"]))
             if text.strip() or tools:
+                stats: dict[str, Any] = {}
+                in_tok = obj.get("input_tokens")
+                out_tok = obj.get("output_tokens")
+                if isinstance(in_tok, int):
+                    stats["input_tokens"] = in_tok
+                if isinstance(out_tok, int):
+                    stats["output_tokens"] = out_tok
+                if isinstance(in_tok, int) or isinstance(out_tok, int):
+                    stats["total_tokens"] = int(in_tok or 0) + int(out_tok or 0)
                 turns.append(
                     {
                         "role": "assistant",
@@ -395,6 +421,7 @@ def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]
                         "tools": tools,
                         "attachments": [],
                         "model": obj.get("model") or "",
+                        "stats": stats,
                         "timestamp": ts,
                     }
                 )
@@ -440,6 +467,15 @@ def read_claude_transcript(session_id: str, limit: int = 50) -> list[dict[str, A
                 continue
         if not text and not tools:
             continue
+        stats: dict[str, Any] = {}
+        usage = msg.get("usage")
+        if otype == "assistant" and isinstance(usage, dict):
+            in_tok = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0)
+            out_tok = int(usage.get("output_tokens") or 0)
+            if in_tok or out_tok:
+                stats["input_tokens"] = in_tok
+                stats["output_tokens"] = out_tok
+                stats["total_tokens"] = in_tok + out_tok
         turns.append(
             {
                 "role": otype,
@@ -447,6 +483,7 @@ def read_claude_transcript(session_id: str, limit: int = 50) -> list[dict[str, A
                 "tools": tools,
                 "attachments": [],
                 "model": str(msg.get("model") or ""),
+                "stats": stats,
                 "timestamp": str(obj.get("timestamp") or ""),
             }
         )
