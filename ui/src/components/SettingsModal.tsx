@@ -11,6 +11,7 @@ interface Props {
   onToggleLeftNav: () => void;
   rightSidebarOpen: boolean;
   onToggleRightSidebar: () => void;
+  isDesktop?: boolean;
   onClose: () => void;
 }
 
@@ -23,6 +24,7 @@ export function SettingsModal({
   onToggleLeftNav,
   rightSidebarOpen,
   onToggleRightSidebar,
+  isDesktop = false,
   onClose,
 }: Props) {
   return (
@@ -190,7 +192,20 @@ export function SettingsModal({
           </div>
         </div>
 
-        <div className="modal-footer">
+        <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className="btn btn-sm" onClick={() => window.location.reload()}>
+              Reload Window
+            </button>
+            {isDesktop && (
+              <button
+                className="btn btn-sm"
+                onClick={() => window.agentCommandDesktop?.toggleDevTools?.()}
+              >
+                DevTools
+              </button>
+            )}
+          </div>
           <button className="btn btn-primary" onClick={onClose}>
             Done
           </button>

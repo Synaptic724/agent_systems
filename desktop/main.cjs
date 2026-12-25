@@ -117,7 +117,7 @@ function applyThemeToWindow(win) {
       win.setTitleBarOverlay({
         color: pal.barBg,
         symbolColor: pal.symbol,
-        height: 36,
+        height: 32,
       });
     } catch {
       // ignore if unsupported
@@ -147,7 +147,7 @@ function createWindow(view, bounds) {
           titleBarOverlay: {
             color: pal.barBg,
             symbolColor: pal.symbol,
-            height: 36,
+            height: 32,
           },
         }
       : {}),

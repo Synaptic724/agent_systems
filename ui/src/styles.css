@@ -2040,10 +2040,56 @@ textarea {
   min-width: 0;
 }
 
+/* Minimal 32px window strip */
+.topbar.topbar-minimal {
+  height: 32px;
+  border-bottom: none;
+  padding: 0 8px;
+}
+
+.app-shell.is-desktop .topbar.topbar-minimal {
+  padding-right: 142px;
+}
+
 .left-nav-footer {
   margin-top: auto;
   padding-top: 8px;
   border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.left-nav-theme-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.left-theme-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 5px 0;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.left-theme-pill:hover {
+  color: var(--text);
+}
+
+.left-theme-pill.active {
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
 }
 
 /* Inner workspace window framed cleanly inside the outer shell */
