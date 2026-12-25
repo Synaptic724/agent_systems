@@ -444,21 +444,22 @@ export function AgentWatch({ refreshTick, pendingRelay, onRelayHandled }: Props)
         // If this session started streaming while the fetch was in flight, keep the live stream state
         if (streamingRef.current[sid]) return;
 
-        // Start with clean disk turns, then merge any newer app-side turns (e.g. errors/screenshots not written to disk)
+        // Start with clean disk turns; only append app_turns strictly newer than the last disk entry
         const loaded: TranscriptTurn[] = [...res.disk_turns];
-        const lastDiskTs = loaded.length > 0 ? Date.parse(loaded[loaded.length - 1].timestamp || "") || 0 : 0;
+        const lastDiskTs =
+          loaded.length > 0 ? Date.parse(loaded[loaded.length - 1].timestamp || "") || 0 : 0;
 
         for (const t of res.app_turns) {
           const tMs = Date.parse(t.created_at || "") || 0;
           const isNewerThanDisk = lastDiskTs === 0 || tMs > lastDiskTs + 1500;
-          if (!isNewerThanDisk && t.status !== "error") continue;
+          if (!isNewerThanDisk) continue;
 
           // Avoid duplicating a user prompt that is already the last disk turn
           const duplicatePrompt =
             loaded.length >= 2 &&
             loaded[loaded.length - 2]?.role === "user" &&
             loaded[loaded.length - 2]?.text.trim() === t.prompt.trim();
-          if (duplicatePrompt && t.status !== "error") continue;
+          if (duplicatePrompt) continue;
 
           loaded.push({
             role: "user",
