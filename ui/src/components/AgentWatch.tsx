@@ -338,12 +338,29 @@ export function AgentWatch({
     };
   }, [composerPopover]);
 
-  // Fetch available models catalog once on mount
+  // Fetch available models catalog on mount (with transient cold-boot retry)
   useEffect(() => {
-    api
-      .listModels()
-      .then((res) => setModelsCatalog(res))
-      .catch(() => {});
+    let cancelled = false;
+    const fetchModels = (attempt = 0) => {
+      api
+        .listModels()
+        .then((res) => {
+          if (cancelled) return;
+          setModelsCatalog(res);
+          if (res.agy.families.length === 0 && attempt < 2) {
+            window.setTimeout(() => fetchModels(attempt + 1), 2000);
+          }
+        })
+        .catch(() => {
+          if (!cancelled && attempt < 3) {
+            window.setTimeout(() => fetchModels(attempt + 1), 1500);
+          }
+        });
+    };
+    fetchModels(0);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const loadSessionContext = useCallback(async (sid: string) => {
@@ -611,7 +628,7 @@ export function AgentWatch({
   };
 
   const loadTranscript = useCallback(
-    async (sid: string) => {
+    async (sid: string, retryAttempt = 0) => {
       if (!sid) return;
       if (streamingRef.current[sid]) return;
       setLoadingBySession((prev) => ({ ...prev, [sid]: true }));
@@ -675,6 +692,10 @@ export function AgentWatch({
         }
         setTurnsBySession((prev) => ({ ...prev, [sid]: loaded }));
       } catch (e) {
+        if (retryAttempt < 2) {
+          window.setTimeout(() => void loadTranscript(sid, retryAttempt + 1), 1200);
+          return;
+        }
         setSessionError(sid, e instanceof Error ? e.message : String(e));
       } finally {
         setLoadingBySession((prev) => ({ ...prev, [sid]: false }));

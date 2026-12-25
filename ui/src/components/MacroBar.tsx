@@ -51,17 +51,26 @@ export function MacroBar({
   const [sendNowDefault, setSendNowDefault] = useState(false);
   const [saving, setSaving] = useState(false);
 
-  const loadMacros = useCallback(async () => {
+  const loadMacros = useCallback(async (retryAttempt = 0) => {
     try {
       const res = await api.listMacros();
+      setError("");
       setMacros(res.macros);
+      // If Postgres was still seeding default macros on first boot, recheck once shortly after
+      if (res.macros.length === 0 && retryAttempt < 2) {
+        window.setTimeout(() => void loadMacros(retryAttempt + 1), 1200);
+      }
     } catch (e) {
+      if (retryAttempt < 3) {
+        window.setTimeout(() => void loadMacros(retryAttempt + 1), 1000);
+        return;
+      }
       setError(e instanceof Error ? e.message : String(e));
     }
   }, []);
 
   useEffect(() => {
-    loadMacros();
+    void loadMacros(0);
   }, [loadMacros, refreshTick]);
 
   const categories = useMemo(() => {
