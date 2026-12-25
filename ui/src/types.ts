@@ -327,3 +327,115 @@ export interface StreamTurnEvent {
   exit_code?: number;
   stopped?: boolean;
 }
+
+export interface AgyQuotaBucket {
+  id: string;
+  name: string;
+  window: string;
+  description: string;
+  remaining_percent: number;
+  used_percent: number;
+  reset_time: string;
+  reset_in: string;
+}
+
+export interface AgyQuotaGroup {
+  name: string;
+  description: string;
+  buckets: AgyQuotaBucket[];
+}
+
+export interface AgyLocalWindow {
+  turns: number;
+  sessions: number;
+  input_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_hit_percent: number;
+  models: Array<{ model: string; tokens: number }>;
+}
+
+export interface ClaudeLocalWindow {
+  api_calls: number;
+  sessions: number;
+  input_tokens: number;
+  cache_creation_tokens: number;
+  cache_read_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cache_hit_percent: number;
+  estimated_cost_usd: number;
+  models: Array<{ model: string; tokens: number; calls: number; cost_usd: number }>;
+}
+
+export interface ProviderOverview {
+  ok: boolean;
+  generated_at: string;
+  antigravity: {
+    installed: boolean;
+    exe: string | null;
+    version: string;
+    server_status: string;
+    settings_path: string;
+    settings: {
+      model?: string;
+      toolPermission?: string;
+      artifactReviewPolicy?: string;
+      queuedMessages?: string;
+      runningLightSpeed?: string;
+      allowNonWorkspaceAccess?: boolean;
+      agentMode?: string;
+      trustedWorkspaces?: string[];
+    };
+    mcp_servers: Array<{ name: string; type: string; status: string; target: string }>;
+    quota: {
+      available: boolean;
+      description: string;
+      groups: AgyQuotaGroup[];
+      fetched_at?: string;
+      error?: string;
+    };
+    local_usage: {
+      window_5h: AgyLocalWindow;
+      window_7d: AgyLocalWindow;
+    };
+  };
+  claude: {
+    account: {
+      installed: boolean;
+      exe: string | null;
+      version: string;
+      loggedIn: boolean;
+      authMethod?: string;
+      apiProvider?: string;
+      email?: string;
+      orgName?: string;
+      subscriptionType?: string;
+      planTier?: string;
+      loginExpiresAt?: string;
+      configDirectory?: string;
+      projectsDirectory?: string;
+    };
+    settings_path: string;
+    settings: {
+      autoCompactWindow: number;
+      idleCompaction: boolean;
+      skipWorkflowUsageWarning: boolean;
+      model_compact_count: number;
+    };
+    mcp_servers: Array<{ name: string; type: string; target: string }>;
+    local_usage: {
+      window_5h: ClaudeLocalWindow;
+      window_7d: ClaudeLocalWindow;
+      rolling_5h_next_expiry: string;
+      rolling_5h_next_expiry_in: string;
+      files_scanned: number;
+      scan_ms: number;
+      updated_at: string;
+    } | null;
+    scanning: boolean;
+    scan_error: string;
+    official_usage_url: string;
+  };
+}

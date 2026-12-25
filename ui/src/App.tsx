@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import {
   ChevronLeft,
   ChevronRight,
+  Cpu,
   MessageSquare,
   RefreshCw,
   RotateCcw,
@@ -26,6 +27,7 @@ import type {
 } from "./types";
 import { AgentWatch } from "./components/AgentWatch";
 import { MessageHub } from "./components/MessageHub";
+import { ProviderSettingsModal } from "./components/ProviderSettingsModal";
 import { RightStatusSidebar } from "./components/RightStatusSidebar";
 import { SettingsModal } from "./components/SettingsModal";
 
@@ -119,6 +121,7 @@ export default function App() {
     getInitialBool("agentcommand.right_sidebar_open", true)
   );
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showProviderSettingsModal, setShowProviderSettingsModal] = useState(false);
 
   // Left rail customize & drag-and-drop state
   const [showLeftCustomize, setShowLeftCustomize] = useState(false);
@@ -511,6 +514,17 @@ export default function App() {
                 </span>
               </button>
               <button
+                className={`left-nav-btn ${showProviderSettingsModal ? "active" : ""}`}
+                style={{ opacity: 0.9 }}
+                onClick={() => setShowProviderSettingsModal(true)}
+                title="Provider Settings & Usage (Antigravity + Claude 5h & Weekly Quotas)"
+              >
+                <span className="left-nav-btn-left">
+                  <Cpu size={15} />
+                  <span>Provider Settings</span>
+                </span>
+              </button>
+              <button
                 className="left-nav-btn"
                 style={{ opacity: 0.88 }}
                 onClick={() => setShowSettingsModal(true)}
@@ -590,6 +604,13 @@ export default function App() {
                 <SlidersHorizontal size={14} />
               </button>
               <button
+                className={`rail-icon-btn ${showProviderSettingsModal ? "active" : ""}`}
+                onClick={() => setShowProviderSettingsModal(true)}
+                title="Provider Settings & Usage (Antigravity + Claude 5h & Weekly Quotas)"
+              >
+                <Cpu size={15} />
+              </button>
+              <button
                 className="rail-icon-btn"
                 onClick={() => setShowSettingsModal(true)}
                 title="Settings (Theme, Font, Age Filters, Alerts)"
@@ -650,6 +671,10 @@ export default function App() {
       </div>
 
       {renderLeftCustomizePopover()}
+
+      {showProviderSettingsModal && (
+        <ProviderSettingsModal onClose={() => setShowProviderSettingsModal(false)} />
+      )}
 
       {showSettingsModal && (
         <SettingsModal

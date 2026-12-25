@@ -11,6 +11,7 @@ import type {
   MacroRecord,
   ModelsCatalog,
   PinnedMessage,
+  ProviderOverview,
   RailConfig,
   RuntimeKind,
   SessionContextInfo,
@@ -38,6 +39,27 @@ export const api = {
 
   listModels: (refresh = false) =>
     jsonFetch<ModelsCatalog>(`/api/models${refresh ? "?refresh=true" : ""}`),
+
+  getProviderOverview: (refresh = false) =>
+    jsonFetch<ProviderOverview>(`/api/providers/overview${refresh ? "?refresh=true" : ""}`),
+
+  patchAgySettings: (settings: Record<string, unknown>) =>
+    jsonFetch<{ ok: boolean; settings: Record<string, unknown> }>(
+      "/api/providers/antigravity/settings",
+      {
+        method: "PATCH",
+        body: JSON.stringify({ settings }),
+      }
+    ),
+
+  patchClaudeSettings: (settings: Record<string, unknown>) =>
+    jsonFetch<{ ok: boolean; settings: Record<string, unknown> }>(
+      "/api/providers/claude/settings",
+      {
+        method: "PATCH",
+        body: JSON.stringify({ settings }),
+      }
+    ),
 
   getSessionContext: (sessionId: string) =>
     jsonFetch<{ ok: boolean; context: SessionContextInfo }>(

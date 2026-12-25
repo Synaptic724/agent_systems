@@ -43,6 +43,7 @@ import uvicorn
 import discover_sessions
 import nats_bus
 import pg_store
+import provider_intel
 import session_bridge
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -114,6 +115,7 @@ app.add_middleware(
 @app.on_event("startup")
 async def _startup() -> None:
     await asyncio.to_thread(store.ensure_schema)
+    provider_intel._trigger_claude_scan_background(force=False)
 
 
 # --- Request Models ---
@@ -179,6 +181,10 @@ class TurnRequest(BaseModel):
     prompt: str = ""
     attachments: list[AttachmentItem] = Field(default_factory=list)
     is_new: bool = False
+
+
+class ProviderSettingsPatch(BaseModel):
+    settings: dict[str, Any] = Field(default_factory=dict)
 
 
 class PreferenceUpdate(BaseModel):
@@ -258,6 +264,26 @@ async def api_list_models(refresh: bool = False) -> dict[str, Any]:
     if refresh:
         _models_cache["data"] = None
     return await asyncio.to_thread(_get_cached_models, 300.0)
+
+
+# --- Provider Settings & Usage Telemetry (Antigravity + Claude Code) ---
+
+
+@app.get("/api/providers/overview")
+async def api_provider_overview(refresh: bool = False) -> dict[str, Any]:
+    return await asyncio.to_thread(provider_intel.get_provider_overview, refresh)
+
+
+@app.patch("/api/providers/antigravity/settings")
+async def api_patch_agy_settings(req: ProviderSettingsPatch) -> dict[str, Any]:
+    saved = await asyncio.to_thread(provider_intel.update_agy_settings, req.settings)
+    return {"ok": True, "settings": saved}
+
+
+@app.patch("/api/providers/claude/settings")
+async def api_patch_claude_settings(req: ProviderSettingsPatch) -> dict[str, Any]:
+    saved = await asyncio.to_thread(provider_intel.update_claude_settings, req.settings)
+    return {"ok": True, "settings": saved}
 
 
 @app.get("/api/sessions/{session_id}/context")
