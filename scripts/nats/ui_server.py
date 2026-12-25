@@ -28,6 +28,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -981,7 +982,9 @@ async def api_stop_session(session_id: str) -> dict[str, Any]:
 
 @app.get("/api/sessions/{session_id}/transcript")
 async def api_session_transcript(
-    session_id: str, limit: int = Query(default=120, ge=1, le=400)
+    session_id: str,
+    limit: int = Query(default=120, ge=1, le=400),
+    since_minutes: Optional[int] = Query(default=None, ge=1, le=525600),
 ) -> dict[str, Any]:
     binding = await asyncio.to_thread(store.get_ui_session, session_id)
     if binding is None:
@@ -994,6 +997,13 @@ async def api_session_transcript(
     except OSError:
         disk_turns = []
     app_turns = await asyncio.to_thread(store.list_ui_turns, session_id, limit)
+    now_utc = datetime.now(timezone.utc)
+    disk_turns, ignored_disk = discover_sessions.filter_items_since_minutes(
+        disk_turns, "timestamp", since_minutes, now=now_utc
+    )
+    app_turns, ignored_app = discover_sessions.filter_items_since_minutes(
+        app_turns, "created_at", since_minutes, now=now_utc
+    )
     return {
         "ok": True,
         "session_id": session_id,
@@ -1003,6 +1013,7 @@ async def api_session_transcript(
         "desired_state": binding.get("desired_state", "running"),
         "disk_turns": disk_turns,
         "app_turns": app_turns,
+        "ignored_older_count": ignored_disk if ignored_disk > 0 else ignored_app,
     }
 
 
@@ -1258,6 +1269,7 @@ async def api_hub_messages(
     agent: str = Query(default=""),
     query: str = Query(default=""),
     limit: int = Query(default=60, ge=1, le=200),
+    since_minutes: Optional[int] = Query(default=None, ge=1, le=525600),
 ) -> dict[str, Any]:
     if scope == "room":
         rows = await asyncio.to_thread(store.list_room_history, room_id, limit, None)
@@ -1271,7 +1283,16 @@ async def api_hub_messages(
             store.search_messages, query=query, agent=agent, room_id="", viewer=None, limit=limit
         )
         rows = list(reversed(rows))
-    return {"ok": True, "scope": scope, "count": len(rows), "messages": rows}
+    rows, ignored_older = discover_sessions.filter_items_since_minutes(
+        rows, "created_at", since_minutes
+    )
+    return {
+        "ok": True,
+        "scope": scope,
+        "count": len(rows),
+        "messages": rows,
+        "ignored_older_count": ignored_older,
+    }
 
 
 @app.post("/api/hub/rooms")

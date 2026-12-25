@@ -22,6 +22,8 @@ import provider_intel
 
 
 _STREAM_READER_LIMIT = 16 * 1024 * 1024  # 16 MiB buffer limit for subprocess pipes
+# Safely below Windows CreateProcessW's 32,767-char command-line ceiling.
+_ARGV_PROMPT_MAX_CHARS = 8000
 
 
 async def _iter_stream_lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
@@ -334,8 +336,17 @@ class SessionBridge:
         label: str = "",
         model: str = "",
         effort: str = "",
-    ) -> list[str]:
+    ) -> tuple[list[str], Optional[bytes]]:
+        """Build subprocess argv and optional UTF-8 stdin payload for ``prompt``.
+
+        Short prompts (``<= _ARGV_PROMPT_MAX_CHARS``) use CLI args for minimal
+        overhead; longer prompts automatically pipe over ``stdin`` (plain text
+        for ``claude -p``; NDJSON ``--input-format stream-json`` for ``agy``)
+        to completely avoid Windows' 32,767-character ``CreateProcessW`` limit.
+        """
         resolved_model, resolved_effort = self._ensure_max_context_model(runtime, model, effort)
+        use_stdin = len(prompt) > _ARGV_PROMPT_MAX_CHARS
+
         if runtime == "claude":
             exe = discover_sessions.find_claude_exe()
             if not exe:
@@ -351,8 +362,10 @@ class SessionBridge:
                     cmd.extend(["--name", label])
             else:
                 cmd.extend(["--resume", session_id])
+            if use_stdin:
+                return cmd, prompt.encode("utf-8")
             cmd.append(prompt)
-            return cmd
+            return cmd, None
 
         if runtime == "agy":
             exe = discover_sessions.find_agy_exe()
@@ -365,8 +378,15 @@ class SessionBridge:
                 cmd.extend(["--effort", resolved_effort])
             if not is_new and session_id:
                 cmd.extend(["--conversation", session_id])
+            if use_stdin:
+                cmd.extend(["--input-format", "stream-json"])
+                frame = json.dumps(
+                    {"event": "user", "message": {"content": prompt}},
+                    ensure_ascii=False,
+                )
+                return cmd, (frame + "\n").encode("utf-8")
             cmd.append(f"--print={prompt}")
-            return cmd
+            return cmd, None
 
         raise ValueError(f"Unsupported runtime: {runtime!r} (expected 'claude' or 'agy')")
 
@@ -389,7 +409,7 @@ class SessionBridge:
             return
 
         work_dir = cwd if cwd and Path(cwd).exists() else str(Path(__file__).resolve().parents[2])
-        cmd = self._build_command(
+        cmd, stdin_payload = self._build_command(
             runtime, session_id, prompt, is_new=is_new, label=label, model=model, effort=effort
         )
         env = _build_child_env(agent_id)
@@ -398,11 +418,22 @@ class SessionBridge:
             *cmd,
             cwd=work_dir,
             env=env,
-            stdin=asyncio.subprocess.DEVNULL,
+            stdin=asyncio.subprocess.PIPE if stdin_payload is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             limit=_STREAM_READER_LIMIT,
         )
+        if stdin_payload is not None and proc.stdin is not None:
+            try:
+                proc.stdin.write(stdin_payload)
+                await proc.stdin.drain()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
         run = ActiveRun(session_id=session_id, runtime=runtime, process=proc, prompt=prompt)
         async with self._lock:
             self._active[session_id] = run

@@ -317,8 +317,13 @@ export const api = {
       { method: "POST" }
     ),
 
-  getTranscript: (sessionId: string, limit = 80) =>
-    jsonFetch<{
+  getTranscript: (sessionId: string, limit = 80, sinceMinutes?: number) => {
+    const qs = new URLSearchParams();
+    qs.set("limit", String(limit));
+    if (sinceMinutes && sinceMinutes > 0) {
+      qs.set("since_minutes", String(Math.floor(sinceMinutes)));
+    }
+    return jsonFetch<{
       ok: boolean;
       session_id: string;
       runtime: RuntimeKind;
@@ -343,7 +348,9 @@ export const api = {
         status: string;
         created_at: string;
       }>;
-    }>(`/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${limit}`),
+      ignored_older_count?: number;
+    }>(`/api/sessions/${encodeURIComponent(sessionId)}/transcript?${qs.toString()}`);
+  },
 
   async streamTurn(
     sessionId: string,
@@ -398,6 +405,7 @@ export const api = {
     agent?: string;
     query?: string;
     limit?: number;
+    since_minutes?: number;
   }) => {
     const qs = new URLSearchParams();
     qs.set("scope", params.scope);
@@ -405,9 +413,15 @@ export const api = {
     if (params.agent) qs.set("agent", params.agent);
     if (params.query) qs.set("query", params.query);
     if (params.limit) qs.set("limit", String(params.limit));
-    return jsonFetch<{ ok: boolean; count: number; messages: HubMessage[] }>(
-      `/api/hub/messages?${qs.toString()}`
-    );
+    if (params.since_minutes && params.since_minutes > 0) {
+      qs.set("since_minutes", String(Math.floor(params.since_minutes)));
+    }
+    return jsonFetch<{
+      ok: boolean;
+      count: number;
+      messages: HubMessage[];
+      ignored_older_count?: number;
+    }>(`/api/hub/messages?${qs.toString()}`);
   },
 
   hubCreateRoom: (roomId: string, description: string) =>

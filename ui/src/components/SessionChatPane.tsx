@@ -36,7 +36,14 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import {
+  formatHistoryThreshold,
+  getCollapseThresholdMinutes,
+  getHideThresholdMinutes,
+  getIgnoreThresholdMinutes,
+} from "../historyTime";
 import { requestNotificationPermission } from "../notify";
+import { HistoryFilterControls } from "./HistoryFilterControls";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type {
@@ -72,6 +79,7 @@ interface Props {
   splitOpen: boolean;
   notesGroupId: string;
   turns: TranscriptTurn[];
+  ignoredOlderCount?: number;
   isStreaming: boolean;
   isLoading: boolean;
   error: string;
@@ -190,6 +198,7 @@ export function SessionChatPane({
   splitOpen,
   notesGroupId,
   turns,
+  ignoredOlderCount = 0,
   isStreaming,
   isLoading,
   error,
@@ -443,55 +452,94 @@ export function SessionChatPane({
     return m;
   }, [pins]);
 
-  const { visibleTurns, hiddenCount, autoCollapsedCount } = useMemo(() => {
-    let hidden = 0;
-    let collapsedCnt = 0;
-    const recentStartIdx = Math.max(0, turns.length - RECENT_MESSAGES_COUNT);
-    const items: Array<{ turn: TranscriptTurn; index: number; key: string; isCollapsed: boolean }> = [];
+  const { visibleTurns, hiddenCount, autoCollapsedCount, clientIgnoredCount, inScopeTotal } =
+    useMemo(() => {
+      let hidden = 0;
+      let collapsedCnt = 0;
+      let ignoredCnt = 0;
+      const ignoreMin = getIgnoreThresholdMinutes(chatSettings);
+      const hideMin = getHideThresholdMinutes(chatSettings);
+      const collapseMin = getCollapseThresholdMinutes(chatSettings);
 
-    turns.forEach((t, idx) => {
-      const key = `${sid}:${idx}:${t.timestamp || ""}`;
-      const ageMin = turnAgeMinutes(t.timestamp, nowMs);
-      const isLive = Boolean(t.streaming);
+      // Step 1: Hard-ignore turns older than ignoreMin (never rendered in UI frame)
+      const inScope: Array<{ turn: TranscriptTurn; index: number }> = [];
+      turns.forEach((t, idx) => {
+        const isLive = Boolean(t.streaming);
+        const ageMin = turnAgeMinutes(t.timestamp, nowMs);
+        if (ignoreMin !== undefined && !isLive && ageMin !== null && ageMin > ignoreMin) {
+          ignoredCnt++;
+          return;
+        }
+        inScope.push({ turn: t, index: idx });
+      });
 
-      if (historyMode === "recent") {
-        if (!isLive && idx < recentStartIdx) {
+      const recentStartPos = Math.max(0, inScope.length - RECENT_MESSAGES_COUNT);
+      const items: Array<{ turn: TranscriptTurn; index: number; key: string; isCollapsed: boolean }> =
+        [];
+
+      inScope.forEach(({ turn: t, index: idx }, pos) => {
+        const key = `${sid}:${idx}:${t.timestamp || ""}`;
+        const ageMin = turnAgeMinutes(t.timestamp, nowMs);
+        const isLive = Boolean(t.streaming);
+
+        if (historyMode === "recent") {
+          if (!isLive && pos < recentStartPos) {
+            hidden++;
+            return;
+          }
+          const isCollapsed = key in collapsedTurns ? Boolean(collapsedTurns[key]) : false;
+          items.push({ turn: t, index: idx, key, isCollapsed });
+          return;
+        }
+
+        if (
+          historyMode === "filtered" &&
+          !isLive &&
+          chatSettings.hideEnabled &&
+          hideMin > 0 &&
+          ageMin !== null &&
+          ageMin > hideMin
+        ) {
           hidden++;
           return;
         }
-        const isCollapsed = key in collapsedTurns ? Boolean(collapsedTurns[key]) : false;
+
+        const defaultCollapsed =
+          historyMode === "filtered" &&
+          !isLive &&
+          chatSettings.collapseEnabled &&
+          collapseMin > 0 &&
+          ageMin !== null &&
+          ageMin > collapseMin;
+
+        const isCollapsed =
+          key in collapsedTurns ? Boolean(collapsedTurns[key]) : defaultCollapsed;
+        if (defaultCollapsed && isCollapsed) collapsedCnt++;
         items.push({ turn: t, index: idx, key, isCollapsed });
-        return;
-      }
+      });
 
-      if (
-        historyMode === "filtered" &&
-        !isLive &&
-        chatSettings.hideEnabled &&
-        chatSettings.hideOlderMinutes > 0 &&
-        ageMin !== null &&
-        ageMin > chatSettings.hideOlderMinutes
-      ) {
-        hidden++;
-        return;
-      }
+      return {
+        visibleTurns: items,
+        hiddenCount: hidden,
+        autoCollapsedCount: collapsedCnt,
+        clientIgnoredCount: ignoredCnt,
+        inScopeTotal: inScope.length,
+      };
+    }, [turns, sid, nowMs, historyMode, chatSettings, collapsedTurns]);
 
-      const defaultCollapsed =
-        historyMode === "filtered" &&
-        !isLive &&
-        chatSettings.collapseEnabled &&
-        chatSettings.collapseOlderMinutes > 0 &&
-        ageMin !== null &&
-        ageMin > chatSettings.collapseOlderMinutes;
-
-      const isCollapsed =
-        key in collapsedTurns ? Boolean(collapsedTurns[key]) : defaultCollapsed;
-      if (defaultCollapsed && isCollapsed) collapsedCnt++;
-      items.push({ turn: t, index: idx, key, isCollapsed });
-    });
-
-    return { visibleTurns: items, hiddenCount: hidden, autoCollapsedCount: collapsedCnt };
-  }, [turns, sid, nowMs, historyMode, chatSettings, collapsedTurns]);
+  const totalIgnoredOlder = Math.max(ignoredOlderCount, clientIgnoredCount);
+  const hideLabel = formatHistoryThreshold(
+    chatSettings.hideOlderMinutes,
+    chatSettings.hideOlderUnit
+  );
+  const collapseLabel = formatHistoryThreshold(
+    chatSettings.collapseOlderMinutes,
+    chatSettings.collapseOlderUnit
+  );
+  const ignoreLabel = formatHistoryThreshold(
+    chatSettings.ignoreOlderValue ?? 1,
+    chatSettings.ignoreOlderUnit ?? "days"
+  );
 
   const searchLower = showSearch ? searchQuery.trim().toLowerCase() : "";
   const displayedTurns = useMemo(() => {
@@ -503,7 +551,7 @@ export function SessionChatPane({
     );
   }, [visibleTurns, searchLower]);
 
-  const recentDisplayCount = Math.min(RECENT_MESSAGES_COUNT, turns.length);
+  const recentDisplayCount = Math.min(RECENT_MESSAGES_COUNT, inScopeTotal);
 
   const handleShowRecentMessages = () => {
     nearBottomRef.current = true;
@@ -525,10 +573,12 @@ export function SessionChatPane({
   const handleChatSettingsPatch = (patch: Partial<ChatSettings>) => {
     onUpdateChatSettings(patch);
     if (
-      patch.collapseEnabled ||
-      patch.hideEnabled ||
+      patch.collapseEnabled !== undefined ||
+      patch.hideEnabled !== undefined ||
       patch.collapseOlderMinutes !== undefined ||
-      patch.hideOlderMinutes !== undefined
+      patch.collapseOlderUnit !== undefined ||
+      patch.hideOlderMinutes !== undefined ||
+      patch.hideOlderUnit !== undefined
     ) {
       setHistoryMode("filtered");
     }
@@ -941,21 +991,21 @@ export function SessionChatPane({
           )}
 
           {(hiddenCount > 0 || autoCollapsedCount > 0 || historyMode !== "filtered") &&
-            turns.length > 0 && (
+            inScopeTotal > 0 && (
               <div className="age-filter-banner">
                 <span>
                   {historyMode === "all"
-                    ? `Showing all ${turns.length} messages (message history filter temporarily bypassed)`
+                    ? `Showing all ${inScopeTotal} loaded messages (hide/collapse filter bypassed)`
                     : historyMode === "recent"
                     ? hiddenCount > 0
-                      ? `Showing last ${recentDisplayCount} of ${turns.length} messages (${hiddenCount} older hidden)`
+                      ? `Showing last ${recentDisplayCount} of ${inScopeTotal} messages (${hiddenCount} older hidden)`
                       : `Showing last ${recentDisplayCount} message${recentDisplayCount === 1 ? "" : "s"}`
                     : [
                         hiddenCount > 0
-                          ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${chatSettings.hideOlderMinutes}m old)`
+                          ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${hideLabel} old)`
                           : "",
                         autoCollapsedCount > 0
-                          ? `${autoCollapsedCount} collapsed (>${chatSettings.collapseOlderMinutes}m old)`
+                          ? `${autoCollapsedCount} collapsed (>${collapseLabel} old)`
                           : "",
                       ]
                         .filter(Boolean)
@@ -974,7 +1024,7 @@ export function SessionChatPane({
                       </button>
                       <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
                         <Eye size={12} />
-                        Show All ({turns.length})
+                        Show All ({inScopeTotal})
                       </button>
                     </>
                   )}
@@ -983,7 +1033,7 @@ export function SessionChatPane({
                       {hiddenCount > 0 && (
                         <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
                           <Eye size={12} />
-                          Show All ({turns.length})
+                          Show All ({inScopeTotal})
                         </button>
                       )}
                       <button className="btn btn-sm" onClick={handleReapplyHistoryFilter}>
@@ -993,7 +1043,7 @@ export function SessionChatPane({
                   )}
                   {historyMode === "all" && (
                     <>
-                      {turns.length > RECENT_MESSAGES_COUNT && (
+                      {inScopeTotal > RECENT_MESSAGES_COUNT && (
                         <button
                           className="btn btn-sm"
                           onClick={handleShowRecentMessages}
@@ -1012,7 +1062,22 @@ export function SessionChatPane({
               </div>
             )}
 
-          {!isLoading && visibleTurns.length === 0 && hiddenCount === 0 && (
+          {!isLoading && visibleTurns.length === 0 && hiddenCount === 0 && totalIgnoredOlder > 0 && (
+            <div className="empty-state">
+              <h3>No messages in the last {ignoreLabel}</h3>
+              <p>
+                {totalIgnoredOlder} older message{totalIgnoredOlder === 1 ? "" : "s"} skipped from
+                rendering by your <strong>Don&apos;t render older than</strong> filter. Change the
+                timeframe in Chat Options and refresh to populate them.
+              </p>
+              <button className="btn btn-sm" onClick={onReloadTranscript}>
+                <RefreshCw size={12} />
+                Refresh
+              </button>
+            </div>
+          )}
+
+          {!isLoading && visibleTurns.length === 0 && hiddenCount === 0 && totalIgnoredOlder === 0 && (
             <div className="empty-state">
               <h3>Ready to talk to {session.label || sid.slice(0, 8)}</h3>
               <p>
@@ -1681,7 +1746,8 @@ export function SessionChatPane({
                   className={`btn btn-sm ${
                     composerPopover === "options" ||
                     chatSettings.collapseEnabled ||
-                    chatSettings.hideEnabled
+                    chatSettings.hideEnabled ||
+                    chatSettings.ignoreEnabled
                       ? ""
                       : "btn-ghost"
                   }`}
@@ -1719,64 +1785,12 @@ export function SessionChatPane({
                       </div>
                     </div>
 
-                    <div className="chat-opt-row">
-                      <span className="chat-opt-label">Message History Filter</span>
-                      <div className="chat-opt-row-inline">
-                        <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <input
-                            type="checkbox"
-                            checked={chatSettings.collapseEnabled}
-                            onChange={(e) =>
-                              handleChatSettingsPatch({ collapseEnabled: e.target.checked })
-                            }
-                          />
-                          <span>Collapse older than</span>
-                        </label>
-                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                          <input
-                            type="number"
-                            min={1}
-                            max={10080}
-                            className="input chat-opt-num"
-                            value={chatSettings.collapseOlderMinutes}
-                            onChange={(e) =>
-                              handleChatSettingsPatch({
-                                collapseOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                              })
-                            }
-                          />
-                          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
-                        </div>
-                      </div>
-
-                      <div className="chat-opt-row-inline">
-                        <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                          <input
-                            type="checkbox"
-                            checked={chatSettings.hideEnabled}
-                            onChange={(e) =>
-                              handleChatSettingsPatch({ hideEnabled: e.target.checked })
-                            }
-                          />
-                          <span>Hide older than</span>
-                        </label>
-                        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                          <input
-                            type="number"
-                            min={1}
-                            max={10080}
-                            className="input chat-opt-num"
-                            value={chatSettings.hideOlderMinutes}
-                            onChange={(e) =>
-                              handleChatSettingsPatch({
-                                hideOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                              })
-                            }
-                          />
-                          <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
-                        </div>
-                      </div>
-                    </div>
+                    <HistoryFilterControls
+                      chatSettings={chatSettings}
+                      onChange={handleChatSettingsPatch}
+                      onApplyRefresh={onReloadTranscript}
+                      compact
+                    />
 
                     <div className="chat-opt-row">
                       <span className="chat-opt-label">Font Style</span>

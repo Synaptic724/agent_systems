@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { getIgnoreThresholdMinutes } from "../historyTime";
 import { sendDesktopNotification } from "../notify";
 import { GroupScratchpad } from "./GroupScratchpad";
 import { MacroBar } from "./MacroBar";
@@ -73,6 +74,7 @@ export function AgentWatch({
 
   // Per-session state (shared symmetrically across primary & split panes)
   const [turnsBySession, setTurnsBySession] = useState<Record<string, TranscriptTurn[]>>({});
+  const [ignoredOlderBySession, setIgnoredOlderBySession] = useState<Record<string, number>>({});
   const [streamingBySession, setStreamingBySession] = useState<Record<string, boolean>>({});
   const [queuesBySession, setQueuesBySession] = useState<Record<string, QueuedTurn[]>>({});
   const [draftsBySession, setDraftsBySession] = useState<Record<string, string>>({});
@@ -361,8 +363,13 @@ export function AgentWatch({
         setSessionError(sid, "");
       }
       try {
-        const res = await api.getTranscript(sid, 120);
+        const sinceMin = getIgnoreThresholdMinutes(chatSettingsRef.current);
+        const res = await api.getTranscript(sid, 120, sinceMin);
         if (streamingRef.current[sid]) return;
+        setIgnoredOlderBySession((prev) => {
+          const nextCnt = res.ignored_older_count || 0;
+          return prev[sid] === nextCnt ? prev : { ...prev, [sid]: nextCnt };
+        });
 
         const loaded: TranscriptTurn[] = [...res.disk_turns];
         const lastDiskTs =
@@ -458,6 +465,26 @@ export function AgentWatch({
     }
   }, [splitSessionId, selectedId, refreshTick, loadTranscript]);
 
+  // Reload visible sessions when the "Don't render older than" cutoff changes
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      if (selectedId && !streamingRef.current[selectedId]) {
+        void loadTranscript(selectedId, 0, false);
+      }
+      if (splitSessionId && splitSessionId !== selectedId && !streamingRef.current[splitSessionId]) {
+        void loadTranscript(splitSessionId, 0, false);
+      }
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [
+    chatSettings.ignoreEnabled,
+    chatSettings.ignoreOlderValue,
+    chatSettings.ignoreOlderUnit,
+    selectedId,
+    splitSessionId,
+    loadTranscript,
+  ]);
+
   // Auto-refresh visible transcripts & context when switching back to AgentWatch, refocusing the window,
   // or gently every 8s while visible so sessions driven in Claude Desktop / by other agents stay fresh live
   useEffect(() => {
@@ -548,27 +575,49 @@ export function AgentWatch({
         );
       };
 
+      // Coalesce high-frequency streaming text deltas (~20fps) so huge replies stay smooth
+      let pendingDelta = "";
+      let flushTimer: number | null = null;
+      const flushPendingDelta = (targetSid: string) => {
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        if (!pendingDelta) return;
+        const chunk = pendingDelta;
+        pendingDelta = "";
+        setTurnsBySession((prev) => {
+          const list = [...(prev[targetSid] || [])];
+          const last = list[list.length - 1];
+          if (last && last.role === "assistant") {
+            list[list.length - 1] = { ...last, text: last.text + chunk };
+          }
+          return { ...prev, [targetSid]: list };
+        });
+      };
+
       try {
         await api.streamTurn(
           sid,
           text,
           (ev) => {
             if (ev.type === "session_rebound" && ev.old_session_id && ev.session_id) {
+              flushPendingDelta(currentSid);
               migrateSessionKey(ev.old_session_id, ev.session_id);
               void loadSidebar();
               return;
             }
             const activeSid = currentSid;
             if (ev.type === "delta" && ev.text) {
-              setTurnsBySession((prev) => {
-                const list = [...(prev[activeSid] || [])];
-                const last = list[list.length - 1];
-                if (last && last.role === "assistant") {
-                  list[list.length - 1] = { ...last, text: last.text + ev.text };
-                }
-                return { ...prev, [activeSid]: list };
-              });
+              pendingDelta += ev.text;
+              if (flushTimer === null) {
+                flushTimer = window.setTimeout(() => {
+                  flushTimer = null;
+                  flushPendingDelta(currentSid);
+                }, 48);
+              }
             } else if (ev.type === "tool" && ev.name) {
+              flushPendingDelta(activeSid);
               setTurnsBySession((prev) => {
                 const list = [...(prev[activeSid] || [])];
                 const last = list[list.length - 1];
@@ -578,6 +627,7 @@ export function AgentWatch({
                 return { ...prev, [activeSid]: list };
               });
             } else if (ev.type === "error" || ev.type === "busy") {
+              flushPendingDelta(activeSid);
               const msg = ev.error || "Turn failed";
               setSessionError(activeSid, msg);
               setTurnsBySession((prev) => {
@@ -594,6 +644,7 @@ export function AgentWatch({
                 return { ...prev, [activeSid]: list };
               });
             } else if (ev.type === "done") {
+              flushPendingDelta(activeSid);
               setTurnsBySession((prev) => {
                 const list = [...(prev[activeSid] || [])];
                 const last = list[list.length - 1];
@@ -618,10 +669,12 @@ export function AgentWatch({
           attachments
         );
       } catch (e) {
+        flushPendingDelta(currentSid);
         if ((e as Error).name !== "AbortError") {
           setSessionError(currentSid, e instanceof Error ? e.message : String(e));
         }
       } finally {
+        flushPendingDelta(currentSid);
         const activeSid = currentSid;
         const isCurrentRun = abortsRef.current[activeSid] === controller;
         if (isCurrentRun) {
@@ -1309,6 +1362,7 @@ export function AgentWatch({
         splitOpen={Boolean(splitSession)}
         notesGroupId={notesGroupId}
         turns={turnsBySession[sid] || []}
+        ignoredOlderCount={ignoredOlderBySession[sid] || 0}
         isStreaming={Boolean(streamingBySession[sid])}
         isLoading={Boolean(loadingBySession[sid])}
         error={(errorsBySession[sid] || "") || (!isSplitPane ? globalError : "")}

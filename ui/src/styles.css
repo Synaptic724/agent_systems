@@ -1896,7 +1896,7 @@ textarea {
   position: absolute;
   right: 0;
   bottom: calc(100% + 10px);
-  width: 310px;
+  width: 356px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
@@ -1942,11 +1942,32 @@ textarea {
 }
 
 .chat-opt-num {
-  width: 64px;
+  width: 58px;
   padding: 3px 6px;
   font-size: 12px;
   font-family: var(--font-mono);
   text-align: right;
+}
+
+.chat-opt-time-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.chat-opt-unit-select {
+  width: 60px;
+  padding: 3px 5px;
+  font-size: 11.5px;
+  height: 26px;
+}
+
+.chat-opt-filter-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-faint);
+  padding-top: 2px;
 }
 
 .chat-opt-segmented {

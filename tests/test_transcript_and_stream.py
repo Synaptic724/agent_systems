@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import asyncio
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -81,6 +82,36 @@ class TestTranscriptAndStream(unittest.TestCase):
         self.assertNotIn("PYTHON_GIL", env)
         self.assertEqual(env["AGENT_ID"], "gemini_1")
 
+    def test_build_command_pipes_long_prompts_over_stdin(self) -> None:
+        bridge = session_bridge.SessionBridge()
+        short_prompt = "hello"
+        long_prompt = "x" * (session_bridge._ARGV_PROMPT_MAX_CHARS + 500)
+
+        with mock.patch.object(discover_sessions, "find_claude_exe", return_value="claude.exe"):
+            cmd_s, stdin_s = bridge._build_command("claude", "sid-1", short_prompt)
+            self.assertIsNone(stdin_s)
+            self.assertEqual(cmd_s[-1], short_prompt)
+
+            cmd_l, stdin_l = bridge._build_command("claude", "sid-1", long_prompt)
+            self.assertIsNotNone(stdin_l)
+            assert stdin_l is not None
+            self.assertEqual(stdin_l.decode("utf-8"), long_prompt)
+            self.assertNotIn(long_prompt, cmd_l)
+
+        with mock.patch.object(discover_sessions, "find_agy_exe", return_value="agy.exe"):
+            cmd_as, stdin_as = bridge._build_command("agy", "sid-2", short_prompt)
+            self.assertIsNone(stdin_as)
+            self.assertIn(f"--print={short_prompt}", cmd_as)
+
+            cmd_al, stdin_al = bridge._build_command("agy", "sid-2", long_prompt)
+            self.assertIsNotNone(stdin_al)
+            assert stdin_al is not None
+            self.assertIn("--input-format", cmd_al)
+            self.assertIn("stream-json", cmd_al)
+            frame = json.loads(stdin_al.decode("utf-8"))
+            self.assertEqual(frame["event"], "user")
+            self.assertEqual(frame["message"]["content"], long_prompt)
+
     def test_iter_stream_lines_handles_lines_larger_than_64kib(self) -> None:
         async def _collect() -> list[bytes]:
             reader = asyncio.StreamReader(limit=1024)
@@ -108,6 +139,35 @@ class TestTranscriptAndStream(unittest.TestCase):
         self.assertEqual(len(lines), 2)
         self.assertGreater(len(lines[0]), 128 * 1024)
         self.assertEqual(lines[1], b'{"done":true}')
+
+    def test_filter_items_since_minutes_minutes_hours_days(self) -> None:
+        ref_now = datetime(2026, 12, 25, 22, 0, 0, tzinfo=timezone.utc)
+        items = [
+            {"id": "2d_ago", "timestamp": "2026-12-23T21:00:00Z"},
+            {"id": "3h_ago", "timestamp": "2026-12-25T19:00:00Z"},
+            {"id": "10m_ago", "timestamp": "2026-12-25T21:50:00Z"},
+            {"id": "no_ts", "timestamp": ""},
+        ]
+        # 60 minutes (1 hour): keeps 10m_ago + no_ts, drops 2 older
+        kept_1h, ign_1h = discover_sessions.filter_items_since_minutes(
+            items, "timestamp", 60, now=ref_now
+        )
+        self.assertEqual([x["id"] for x in kept_1h], ["10m_ago", "no_ts"])
+        self.assertEqual(ign_1h, 2)
+
+        # 1440 minutes (1 day): keeps 3h_ago + 10m_ago + no_ts, drops 2d_ago
+        kept_1d, ign_1d = discover_sessions.filter_items_since_minutes(
+            items, "timestamp", 1440, now=ref_now
+        )
+        self.assertEqual([x["id"] for x in kept_1d], ["3h_ago", "10m_ago", "no_ts"])
+        self.assertEqual(ign_1d, 1)
+
+        # Disabled (None): keeps all
+        kept_all, ign_all = discover_sessions.filter_items_since_minutes(
+            items, "timestamp", None, now=ref_now
+        )
+        self.assertEqual(len(kept_all), 4)
+        self.assertEqual(ign_all, 0)
 
 
 if __name__ == "__main__":

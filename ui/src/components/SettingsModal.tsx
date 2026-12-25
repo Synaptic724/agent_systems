@@ -1,5 +1,6 @@
 import { Bell, Monitor, Moon, Settings, Sun, X } from "lucide-react";
 import { requestNotificationPermission } from "../notify";
+import { HistoryFilterControls } from "./HistoryFilterControls";
 import type { ChatFontFamily, ChatFontSize, ChatSettings, ThemeMode } from "../types";
 
 interface Props {
@@ -111,59 +112,11 @@ export function SettingsModal({
           </div>
 
           {/* Message History Filter */}
-          <div className="chat-opt-row">
-            <span className="chat-opt-label">Message History Filter</span>
-            <div className="chat-opt-row-inline">
-              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={chatSettings.collapseEnabled}
-                  onChange={(e) => onChatSettingsChange({ collapseEnabled: e.target.checked })}
-                />
-                <span>Auto-collapse messages older than</span>
-              </label>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <input
-                  type="number"
-                  min={1}
-                  max={10080}
-                  className="input chat-opt-num"
-                  value={chatSettings.collapseOlderMinutes}
-                  onChange={(e) =>
-                    onChatSettingsChange({
-                      collapseOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                    })
-                  }
-                />
-                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>min</span>
-              </div>
-            </div>
-            <div className="chat-opt-row-inline">
-              <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <input
-                  type="checkbox"
-                  checked={chatSettings.hideEnabled}
-                  onChange={(e) => onChatSettingsChange({ hideEnabled: e.target.checked })}
-                />
-                <span>Hide messages older than</span>
-              </label>
-              <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                <input
-                  type="number"
-                  min={1}
-                  max={10080}
-                  className="input chat-opt-num"
-                  value={chatSettings.hideOlderMinutes}
-                  onChange={(e) =>
-                    onChatSettingsChange({
-                      hideOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                    })
-                  }
-                />
-                <span style={{ fontSize: 12, color: "var(--text-muted)" }}>min</span>
-              </div>
-            </div>
-          </div>
+          <HistoryFilterControls
+            chatSettings={chatSettings}
+            onChange={onChatSettingsChange}
+            compact={false}
+          />
 
           {/* Alerts & Panels */}
           <div className="chat-opt-row">

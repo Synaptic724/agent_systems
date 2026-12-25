@@ -20,6 +20,7 @@ export const DEFAULT_PROVIDER_BILLING: ProviderBillingConfig = {
 };
 export type ChatFontFamily = "sans" | "mono" | "serif";
 export type ChatFontSize = "sm" | "md" | "lg" | "xl";
+export type HistoryTimeUnit = "minutes" | "hours" | "days";
 
 export type LeftRailItemId = "agentwatch" | "messagehub" | "refresh";
 
@@ -63,8 +64,13 @@ export const DEFAULT_RAIL_CONFIG: RailConfig = {
 export interface ChatSettings {
   collapseEnabled: boolean;
   collapseOlderMinutes: number;
+  collapseOlderUnit?: HistoryTimeUnit;
   hideEnabled: boolean;
   hideOlderMinutes: number;
+  hideOlderUnit?: HistoryTimeUnit;
+  ignoreEnabled?: boolean;
+  ignoreOlderValue?: number;
+  ignoreOlderUnit?: HistoryTimeUnit;
   fontFamily: ChatFontFamily;
   fontSize: ChatFontSize;
   notificationsEnabled: boolean;
@@ -73,8 +79,13 @@ export interface ChatSettings {
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
   collapseEnabled: false,
   collapseOlderMinutes: 30,
+  collapseOlderUnit: "minutes",
   hideEnabled: false,
-  hideOlderMinutes: 120,
+  hideOlderMinutes: 2,
+  hideOlderUnit: "hours",
+  ignoreEnabled: false,
+  ignoreOlderValue: 1,
+  ignoreOlderUnit: "days",
   fontFamily: "sans",
   fontSize: "md",
   notificationsEnabled: false,

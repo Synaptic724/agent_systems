@@ -27,7 +27,14 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import {
+  formatHistoryThreshold,
+  getCollapseThresholdMinutes,
+  getHideThresholdMinutes,
+  getIgnoreThresholdMinutes,
+} from "../historyTime";
 import { requestNotificationPermission, sendDesktopNotification } from "../notify";
+import { HistoryFilterControls } from "./HistoryFilterControls";
 import { MacroBar } from "./MacroBar";
 import { MarkdownBody } from "./MarkdownBody";
 import type { FocusDmPayload } from "../App";
@@ -133,6 +140,7 @@ export function MessageHub({
   const [overview, setOverview] = useState<HubOverview | null>(null);
   const [target, setTarget] = useState<FeedTarget>({ scope: "room", roomId: "general" });
   const [messages, setMessages] = useState<HubMessage[]>([]);
+  const [ignoredOlderCount, setIgnoredOlderCount] = useState(0);
   const [showInactive, setShowInactive] = useState(true);
   const [liveConnected, setLiveConnected] = useState(false);
   const [sender, setSender] = useState("mark");
@@ -249,10 +257,12 @@ export function MessageHub({
     (patch: Partial<ChatSettings>) => {
       onChatSettingsChange(patch);
       if (
-        patch.collapseEnabled ||
-        patch.hideEnabled ||
+        patch.collapseEnabled !== undefined ||
+        patch.hideEnabled !== undefined ||
         patch.collapseOlderMinutes !== undefined ||
-        patch.hideOlderMinutes !== undefined
+        patch.collapseOlderUnit !== undefined ||
+        patch.hideOlderMinutes !== undefined ||
+        patch.hideOlderUnit !== undefined
       ) {
         setHistoryMode("filtered");
       }
@@ -272,6 +282,7 @@ export function MessageHub({
   const loadAll = useCallback(
     async (retryAttempt = 0) => {
       try {
+        const sinceMin = getIgnoreThresholdMinutes(chatSettingsRef.current);
         const [ov, msgs] = await Promise.all([
           api.hubOverview(15),
           api.hubMessages({
@@ -279,11 +290,13 @@ export function MessageHub({
             room_id: target.scope === "room" ? target.roomId : undefined,
             agent: target.scope === "dm" ? target.agentId : undefined,
             limit: 120,
+            since_minutes: sinceMin,
           }),
         ]);
         setError("");
         setOverview(ov);
         setMessages(msgs.messages);
+        setIgnoredOlderCount(msgs.ignored_older_count || 0);
       } catch (e) {
         if (retryAttempt < 2) {
           window.setTimeout(() => void loadAll(retryAttempt + 1), 1200);
@@ -299,6 +312,19 @@ export function MessageHub({
     void loadAll(0);
     void loadPins(channelKey);
   }, [loadAll, loadPins, channelKey, refreshTick]);
+
+  // Reload feed when ignore-cutoff setting changes so newly in-range messages populate
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      void loadAll(0);
+    }, 220);
+    return () => window.clearTimeout(id);
+  }, [
+    chatSettings.ignoreEnabled,
+    chatSettings.ignoreOlderValue,
+    chatSettings.ignoreOlderUnit,
+    loadAll,
+  ]);
 
   // Real-time NATS -> SSE push stream
   const loadAllRef = useRef(loadAll);
@@ -578,52 +604,88 @@ export function MessageHub({
     }
   };
 
-  const { visibleMessages, hiddenCount, autoCollapsedCount } = useMemo(() => {
-    let hidden = 0;
-    let collapsedCnt = 0;
-    const recentStartIdx = Math.max(0, messages.length - RECENT_MESSAGES_COUNT);
-    const items: Array<{ msg: HubMessage; key: string; isCollapsed: boolean }> = [];
+  const { visibleMessages, hiddenCount, autoCollapsedCount, clientIgnoredCount, inScopeTotal } =
+    useMemo(() => {
+      let hidden = 0;
+      let collapsedCnt = 0;
+      let ignoredCnt = 0;
+      const ignoreMin = getIgnoreThresholdMinutes(chatSettings);
+      const hideMin = getHideThresholdMinutes(chatSettings);
+      const collapseMin = getCollapseThresholdMinutes(chatSettings);
 
-    messages.forEach((m, idx) => {
-      const key = m.message_id;
-      const ageMin = msgAgeMinutes(m.created_at, nowMs);
+      const inScope: HubMessage[] = [];
+      for (const m of messages) {
+        const ageMin = msgAgeMinutes(m.created_at, nowMs);
+        if (ignoreMin !== undefined && ageMin !== null && ageMin > ignoreMin) {
+          ignoredCnt++;
+          continue;
+        }
+        inScope.push(m);
+      }
 
-      if (historyMode === "recent") {
-        if (idx < recentStartIdx) {
+      const recentStartIdx = Math.max(0, inScope.length - RECENT_MESSAGES_COUNT);
+      const items: Array<{ msg: HubMessage; key: string; isCollapsed: boolean }> = [];
+
+      inScope.forEach((m, idx) => {
+        const key = m.message_id;
+        const ageMin = msgAgeMinutes(m.created_at, nowMs);
+
+        if (historyMode === "recent") {
+          if (idx < recentStartIdx) {
+            hidden++;
+            return;
+          }
+          const isCollapsed = key in collapsedMsgs ? Boolean(collapsedMsgs[key]) : false;
+          items.push({ msg: m, key, isCollapsed });
+          return;
+        }
+
+        if (
+          historyMode === "filtered" &&
+          chatSettings.hideEnabled &&
+          hideMin > 0 &&
+          ageMin !== null &&
+          ageMin > hideMin
+        ) {
           hidden++;
           return;
         }
-        const isCollapsed = key in collapsedMsgs ? Boolean(collapsedMsgs[key]) : false;
+
+        const defaultCollapsed =
+          historyMode === "filtered" &&
+          chatSettings.collapseEnabled &&
+          collapseMin > 0 &&
+          ageMin !== null &&
+          ageMin > collapseMin;
+
+        const isCollapsed =
+          key in collapsedMsgs ? Boolean(collapsedMsgs[key]) : defaultCollapsed;
+        if (defaultCollapsed && isCollapsed) collapsedCnt++;
         items.push({ msg: m, key, isCollapsed });
-        return;
-      }
+      });
 
-      if (
-        historyMode === "filtered" &&
-        chatSettings.hideEnabled &&
-        chatSettings.hideOlderMinutes > 0 &&
-        ageMin !== null &&
-        ageMin > chatSettings.hideOlderMinutes
-      ) {
-        hidden++;
-        return;
-      }
+      return {
+        visibleMessages: items,
+        hiddenCount: hidden,
+        autoCollapsedCount: collapsedCnt,
+        clientIgnoredCount: ignoredCnt,
+        inScopeTotal: inScope.length,
+      };
+    }, [messages, nowMs, historyMode, chatSettings, collapsedMsgs]);
 
-      const defaultCollapsed =
-        historyMode === "filtered" &&
-        chatSettings.collapseEnabled &&
-        chatSettings.collapseOlderMinutes > 0 &&
-        ageMin !== null &&
-        ageMin > chatSettings.collapseOlderMinutes;
-
-      const isCollapsed =
-        key in collapsedMsgs ? Boolean(collapsedMsgs[key]) : defaultCollapsed;
-      if (defaultCollapsed && isCollapsed) collapsedCnt++;
-      items.push({ msg: m, key, isCollapsed });
-    });
-
-    return { visibleMessages: items, hiddenCount: hidden, autoCollapsedCount: collapsedCnt };
-  }, [messages, nowMs, historyMode, chatSettings, collapsedMsgs]);
+  const totalIgnoredOlder = Math.max(ignoredOlderCount, clientIgnoredCount);
+  const hideLabel = formatHistoryThreshold(
+    chatSettings.hideOlderMinutes,
+    chatSettings.hideOlderUnit
+  );
+  const collapseLabel = formatHistoryThreshold(
+    chatSettings.collapseOlderMinutes,
+    chatSettings.collapseOlderUnit
+  );
+  const ignoreLabel = formatHistoryThreshold(
+    chatSettings.ignoreOlderValue ?? 1,
+    chatSettings.ignoreOlderUnit ?? "days"
+  );
 
   const searchLower = showSearch ? searchQuery.trim().toLowerCase() : "";
   const displayedMessages = useMemo(() => {
@@ -638,7 +700,7 @@ export function MessageHub({
     );
   }, [visibleMessages, searchLower]);
 
-  const recentDisplayCount = Math.min(RECENT_MESSAGES_COUNT, messages.length);
+  const recentDisplayCount = Math.min(RECENT_MESSAGES_COUNT, inScopeTotal);
 
   const handleShowRecentMessages = () => {
     nearBottomRef.current = true;
@@ -1010,21 +1072,21 @@ export function MessageHub({
             {error && <div className="inline-error">{error}</div>}
 
             {(hiddenCount > 0 || autoCollapsedCount > 0 || historyMode !== "filtered") &&
-              messages.length > 0 && (
+              inScopeTotal > 0 && (
                 <div className="age-filter-banner">
                   <span>
                     {historyMode === "all"
-                      ? `Showing all ${messages.length} messages (message history filter temporarily bypassed)`
+                      ? `Showing all ${inScopeTotal} loaded messages (hide/collapse filter bypassed)`
                       : historyMode === "recent"
                       ? hiddenCount > 0
-                        ? `Showing last ${recentDisplayCount} of ${messages.length} messages (${hiddenCount} older hidden)`
+                        ? `Showing last ${recentDisplayCount} of ${inScopeTotal} messages (${hiddenCount} older hidden)`
                         : `Showing last ${recentDisplayCount} message${recentDisplayCount === 1 ? "" : "s"}`
                       : [
                           hiddenCount > 0
-                            ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${chatSettings.hideOlderMinutes}m old)`
+                            ? `${hiddenCount} message${hiddenCount === 1 ? "" : "s"} hidden (>${hideLabel} old)`
                             : "",
                           autoCollapsedCount > 0
-                            ? `${autoCollapsedCount} collapsed (>${chatSettings.collapseOlderMinutes}m old)`
+                            ? `${autoCollapsedCount} collapsed (>${collapseLabel} old)`
                             : "",
                         ]
                           .filter(Boolean)
@@ -1043,7 +1105,7 @@ export function MessageHub({
                         </button>
                         <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
                           <Eye size={12} />
-                          Show All ({messages.length})
+                          Show All ({inScopeTotal})
                         </button>
                       </>
                     )}
@@ -1052,7 +1114,7 @@ export function MessageHub({
                         {hiddenCount > 0 && (
                           <button className="btn btn-sm btn-primary" onClick={handleShowAllMessages}>
                             <Eye size={12} />
-                            Show All ({messages.length})
+                            Show All ({inScopeTotal})
                           </button>
                         )}
                         <button className="btn btn-sm" onClick={handleReapplyHistoryFilter}>
@@ -1062,7 +1124,7 @@ export function MessageHub({
                     )}
                     {historyMode === "all" && (
                       <>
-                        {messages.length > RECENT_MESSAGES_COUNT && (
+                        {inScopeTotal > RECENT_MESSAGES_COUNT && (
                           <button
                             className="btn btn-sm"
                             onClick={handleShowRecentMessages}
@@ -1081,7 +1143,22 @@ export function MessageHub({
                 </div>
               )}
 
-            {visibleMessages.length === 0 && hiddenCount === 0 && (
+            {visibleMessages.length === 0 && hiddenCount === 0 && totalIgnoredOlder > 0 && (
+              <div className="empty-state">
+                <h3>No messages in the last {ignoreLabel}</h3>
+                <p>
+                  {totalIgnoredOlder} older message{totalIgnoredOlder === 1 ? "" : "s"} skipped
+                  from rendering by your <strong>Don&apos;t render older than</strong> filter.
+                  Adjust it in Chat Options and click Refresh to populate them.
+                </p>
+                <button className="btn btn-sm" onClick={() => void loadAll(0)}>
+                  <RefreshCw size={12} />
+                  Refresh
+                </button>
+              </div>
+            )}
+
+            {visibleMessages.length === 0 && hiddenCount === 0 && totalIgnoredOlder === 0 && (
               <div className="empty-state">
                 <h3>No messages in {targetTitle} yet</h3>
                 <p>
@@ -1376,7 +1453,8 @@ export function MessageHub({
                     className={`btn btn-sm ${
                       composerPopover === "options" ||
                       chatSettings.collapseEnabled ||
-                      chatSettings.hideEnabled
+                      chatSettings.hideEnabled ||
+                      chatSettings.ignoreEnabled
                         ? ""
                         : "btn-ghost"
                     }`}
@@ -1414,64 +1492,12 @@ export function MessageHub({
                         </div>
                       </div>
 
-                      <div className="chat-opt-row">
-                        <span className="chat-opt-label">Message History Filter</span>
-                        <div className="chat-opt-row-inline">
-                          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <input
-                              type="checkbox"
-                              checked={chatSettings.collapseEnabled}
-                              onChange={(e) =>
-                                updateChatSettings({ collapseEnabled: e.target.checked })
-                              }
-                            />
-                            <span>Collapse older than</span>
-                          </label>
-                          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                            <input
-                              type="number"
-                              min={1}
-                              max={10080}
-                              className="input chat-opt-num"
-                              value={chatSettings.collapseOlderMinutes}
-                              onChange={(e) =>
-                                updateChatSettings({
-                                  collapseOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                                })
-                              }
-                            />
-                            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
-                          </div>
-                        </div>
-
-                        <div className="chat-opt-row-inline">
-                          <label style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            <input
-                              type="checkbox"
-                              checked={chatSettings.hideEnabled}
-                              onChange={(e) =>
-                                updateChatSettings({ hideEnabled: e.target.checked })
-                              }
-                            />
-                            <span>Hide older than</span>
-                          </label>
-                          <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                            <input
-                              type="number"
-                              min={1}
-                              max={10080}
-                              className="input chat-opt-num"
-                              value={chatSettings.hideOlderMinutes}
-                              onChange={(e) =>
-                                updateChatSettings({
-                                  hideOlderMinutes: Math.max(1, Number(e.target.value) || 1),
-                                })
-                              }
-                            />
-                            <span style={{ fontSize: 11.5, color: "var(--text-muted)" }}>min</span>
-                          </div>
-                        </div>
-                      </div>
+                      <HistoryFilterControls
+                        chatSettings={chatSettings}
+                        onChange={updateChatSettings}
+                        onApplyRefresh={() => void loadAll(0)}
+                        compact
+                      />
 
                       <div className="chat-opt-row">
                         <span className="chat-opt-label">Font Style</span>
