@@ -98,12 +98,18 @@ export function AgentWatch({
   const [newSessFirstPrompt, setNewSessFirstPrompt] = useState("");
   const [newSessCreating, setNewSessCreating] = useState(false);
 
-  // Bind Session modal
+  // Bind Session modal (supports multi-select bulk bind + hide-already-bound filter)
   const [showBindModal, setShowBindModal] = useState(false);
   const [bindTab, setBindTab] = useState<"discover" | "manual">("discover");
   const [discovered, setDiscovered] = useState<DiscoveredSession[]>([]);
   const [discoverFilter, setDiscoverFilter] = useState("");
   const [discoverRuntimeFilter, setDiscoverRuntimeFilter] = useState<"all" | RuntimeKind>("all");
+  const [hideBoundDiscovered, setHideBoundDiscovered] = useState<boolean>(() => {
+    const raw = window.localStorage.getItem("agentcommand.bind_hide_bound");
+    return raw === "false" ? false : true;
+  });
+  const [bindSelectedKeys, setBindSelectedKeys] = useState<string[]>([]);
+  const [bindSubmitting, setBindSubmitting] = useState(false);
   const [bindSessionId, setBindSessionId] = useState("");
   const [bindRuntime, setBindRuntime] = useState<RuntimeKind>("claude");
   const [bindGroupId, setBindGroupId] = useState("default");
@@ -111,6 +117,10 @@ export function AgentWatch({
   const [bindCwd, setBindCwd] = useState("");
   const [bindAgentId, setBindAgentId] = useState("");
   const [bindSpawnNew, setBindSpawnNew] = useState(false);
+
+  useEffect(() => {
+    window.localStorage.setItem("agentcommand.bind_hide_bound", String(hideBoundDiscovered));
+  }, [hideBoundDiscovered]);
 
   // Group Broadcast modal
   const [broadcastGroup, setBroadcastGroup] = useState<UiGroup | null>(null);
@@ -936,13 +946,15 @@ export function AgentWatch({
   const openBindModal = async () => {
     setShowBindModal(true);
     setBindSessionId("");
+    setBindSelectedKeys([]);
     setBindLabel("");
     setBindCwd("");
     setBindAgentId("");
     setBindSpawnNew(false);
     setDiscoverRuntimeFilter("all");
     setDiscoverFilter("");
-    setBindGroupId(groups[0]?.group_id || "default");
+    const hasUnsorted = groups.some((g) => g.group_id === "unsorted");
+    setBindGroupId(hasUnsorted ? "unsorted" : groups[0]?.group_id || "default");
     try {
       const res = await api.discoverSessions(100);
       setDiscovered(res.sessions);
@@ -951,11 +963,73 @@ export function AgentWatch({
     }
   };
 
+  const toggleDiscoverSelection = (d: DiscoveredSession) => {
+    const key = `${d.runtime}:${d.session_id}`;
+    setBindSelectedKeys((prev) => {
+      const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
+      if (next.length === 1) {
+        const only = discovered.find((item) => `${item.runtime}:${item.session_id}` === next[0]);
+        if (only) {
+          setBindSessionId(only.session_id);
+          setBindRuntime(only.runtime);
+          setBindLabel(only.title.slice(0, 48));
+          setBindCwd(only.cwd);
+          setBindSpawnNew(false);
+        }
+      } else if (next.length === 0) {
+        setBindSessionId("");
+        setBindLabel("");
+        setBindCwd("");
+      }
+      return next;
+    });
+  };
+
   const handleBindSubmit = async () => {
-    if (!bindSpawnNew && !bindSessionId.trim()) {
-      setGlobalError("Pick a discovered session, paste a known session ID, or select Spawn new.");
+    if (bindSubmitting) return;
+    if (bindTab === "discover") {
+      const picked = discovered.filter((d) =>
+        bindSelectedKeys.includes(`${d.runtime}:${d.session_id}`)
+      );
+      if (picked.length === 0) {
+        setGlobalError("Select at least one discovered session to bind.");
+        return;
+      }
+      setBindSubmitting(true);
+      try {
+        const targetGroup = bindGroupId || "default";
+        const results = await Promise.all(
+          picked.map((d) =>
+            api.bindSession({
+              session_id: d.session_id,
+              runtime: d.runtime,
+              group_id: targetGroup,
+              label: picked.length === 1 ? bindLabel.trim() || d.title.slice(0, 48) : d.title.slice(0, 48),
+              cwd: picked.length === 1 ? bindCwd.trim() || d.cwd : d.cwd,
+              agent_id: picked.length === 1 ? bindAgentId.trim() : "",
+              spawn_new: false,
+            })
+          )
+        );
+        setShowBindModal(false);
+        setBindSelectedKeys([]);
+        await loadSidebar();
+        if (results[0]?.session?.session_id) {
+          setSelectedId(results[0].session.session_id);
+        }
+      } catch (e) {
+        setGlobalError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBindSubmitting(false);
+      }
       return;
     }
+
+    if (!bindSpawnNew && !bindSessionId.trim()) {
+      setGlobalError("Paste a known session ID or select Spawn new.");
+      return;
+    }
+    setBindSubmitting(true);
     try {
       const res = await api.bindSession({
         session_id: bindSpawnNew ? "" : bindSessionId.trim(),
@@ -971,6 +1045,8 @@ export function AgentWatch({
       setSelectedId(res.session.session_id);
     } catch (e) {
       setGlobalError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBindSubmitting(false);
     }
   };
 
@@ -1088,19 +1164,38 @@ export function AgentWatch({
     setSplitSessionId(members[1].session_id);
   };
 
+  const boundSessionById = useMemo(() => {
+    const m = new Map<string, BoundSession>();
+    for (const s of sessions) m.set(s.session_id, s);
+    return m;
+  }, [sessions]);
+
+  const groupNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const g of groups) m.set(g.group_id, g.name);
+    return m;
+  }, [groups]);
+
   const discoveredCounts = useMemo(() => {
     let claude = 0;
     let agy = 0;
+    let bound = 0;
     for (const d of discovered) {
+      const isBound = boundSessionById.has(d.session_id);
+      if (isBound) bound++;
+      if (hideBoundDiscovered && isBound) continue;
       if (d.runtime === "claude") claude++;
       else if (d.runtime === "agy") agy++;
     }
-    return { all: discovered.length, claude, agy };
-  }, [discovered]);
+    return { all: claude + agy, claude, agy, bound };
+  }, [discovered, boundSessionById, hideBoundDiscovered]);
 
   const filteredDiscovered = useMemo(() => {
     const q = discoverFilter.trim().toLowerCase();
     return discovered.filter((d) => {
+      if (hideBoundDiscovered && boundSessionById.has(d.session_id)) {
+        return false;
+      }
       if (discoverRuntimeFilter !== "all" && d.runtime !== discoverRuntimeFilter) {
         return false;
       }
@@ -1112,7 +1207,7 @@ export function AgentWatch({
         d.runtime.includes(q)
       );
     });
-  }, [discovered, discoverFilter, discoverRuntimeFilter]);
+  }, [discovered, discoverFilter, discoverRuntimeFilter, hideBoundDiscovered, boundSessionById]);
 
   const ungrouped = sessions.filter(
     (s) => !s.group_id || !groups.some((g) => g.group_id === s.group_id)
@@ -1885,37 +1980,102 @@ export function AgentWatch({
                       onChange={(e) => setDiscoverFilter(e.target.value)}
                     />
                   </div>
-                  <div className="discovered-list">
-                    {filteredDiscovered.map((d) => (
-                      <div
-                        key={`${d.runtime}:${d.session_id}`}
-                        className={`discovered-row ${bindSessionId === d.session_id ? "selected" : ""}`}
-                        onClick={() => {
-                          setBindSessionId(d.session_id);
-                          setBindRuntime(d.runtime);
-                          setBindLabel(d.title.slice(0, 48));
-                          setBindCwd(d.cwd);
-                          setBindSpawnNew(false);
-                        }}
-                      >
-                        <div style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
-                          <strong style={{ fontSize: 13 }}>{d.title}</strong>
-                          <span className={`badge badge-${d.runtime}`}>{d.runtime}</span>
-                        </div>
-                        <div
-                          style={{
-                            fontSize: 11,
-                            fontFamily: "var(--font-mono)",
-                            color: "var(--text-muted)",
+
+                  <div className="bind-toolbar-row">
+                    <label className="bind-hide-toggle">
+                      <input
+                        type="checkbox"
+                        checked={hideBoundDiscovered}
+                        onChange={(e) => setHideBoundDiscovered(e.target.checked)}
+                      />
+                      <span>Hide already bound ({discoveredCounts.bound})</span>
+                    </label>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      {filteredDiscovered.length > 0 && (
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          onClick={() =>
+                            setBindSelectedKeys(
+                              filteredDiscovered.map((d) => `${d.runtime}:${d.session_id}`)
+                            )
+                          }
+                        >
+                          Select All ({filteredDiscovered.length})
+                        </button>
+                      )}
+                      {bindSelectedKeys.length > 0 && (
+                        <button
+                          className="btn btn-sm btn-ghost"
+                          onClick={() => {
+                            setBindSelectedKeys([]);
+                            setBindSessionId("");
+                            setBindLabel("");
+                            setBindCwd("");
                           }}
                         >
-                          {d.session_id} {d.cwd ? `· ${d.cwd}` : ""}
+                          Clear ({bindSelectedKeys.length})
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="discovered-list">
+                    {filteredDiscovered.map((d) => {
+                      const key = `${d.runtime}:${d.session_id}`;
+                      const isChecked = bindSelectedKeys.includes(key);
+                      const existingBound = boundSessionById.get(d.session_id);
+                      const boundGroupLabel = existingBound?.group_id
+                        ? groupNameById.get(existingBound.group_id) || existingBound.group_id
+                        : "Bound";
+                      return (
+                        <div
+                          key={key}
+                          className={`discovered-row discovered-row-check ${
+                            isChecked ? "selected" : ""
+                          }`}
+                          onClick={() => toggleDiscoverSelection(d)}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => {}}
+                            style={{ marginTop: 2, flexShrink: 0, pointerEvents: "none" }}
+                          />
+                          <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                              <strong style={{ fontSize: 13, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {d.title}
+                              </strong>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: 5, flexShrink: 0 }}>
+                                {existingBound && (
+                                  <span className="badge badge-state-running" title={`Already bound in ${boundGroupLabel}`}>
+                                    Bound · {boundGroupLabel}
+                                  </span>
+                                )}
+                                <span className={`badge badge-${d.runtime}`}>{d.runtime}</span>
+                              </div>
+                            </div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                fontFamily: "var(--font-mono)",
+                                color: "var(--text-muted)",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {d.session_id} {d.cwd ? `· ${d.cwd}` : ""}
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                     {filteredDiscovered.length === 0 && (
                       <div style={{ padding: 14, color: "var(--text-muted)", fontSize: 12.5 }}>
-                        No matching local sessions found.
+                        {hideBoundDiscovered && discoveredCounts.bound > 0
+                          ? `No unbound sessions match. Uncheck "Hide already bound (${discoveredCounts.bound})" to view already-bound chats.`
+                          : "No matching local sessions found."}
                       </div>
                     )}
                   </div>
@@ -1947,61 +2107,94 @@ export function AgentWatch({
                 </>
               )}
 
-              <div className="field-row">
+              {bindTab === "discover" && bindSelectedKeys.length > 1 ? (
                 <div className="field">
-                  <label>Runtime</label>
-                  <select
-                    className="select"
-                    value={bindRuntime}
-                    onChange={(e) => setBindRuntime(e.target.value as RuntimeKind)}
-                  >
-                    <option value="claude">Claude Code (claude)</option>
-                    <option value="agy">Antigravity (agy)</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Group</label>
+                  <label>
+                    Target Group for {bindSelectedKeys.length} Selected Sessions (each keeps its
+                    discovered title &amp; cwd)
+                  </label>
                   <select
                     className="select"
                     value={bindGroupId}
                     onChange={(e) => setBindGroupId(e.target.value)}
                   >
-                    {groups.map((g) => (
+                    {orderedGroups.map((g) => (
                       <option key={g.group_id} value={g.group_id}>
                         {g.name}
                       </option>
                     ))}
                   </select>
                 </div>
-              </div>
+              ) : (
+                <>
+                  <div className="field-row">
+                    <div className="field">
+                      <label>Runtime</label>
+                      <select
+                        className="select"
+                        value={bindRuntime}
+                        onChange={(e) => setBindRuntime(e.target.value as RuntimeKind)}
+                      >
+                        <option value="claude">Claude Code (claude)</option>
+                        <option value="agy">Antigravity (agy)</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Group</label>
+                      <select
+                        className="select"
+                        value={bindGroupId}
+                        onChange={(e) => setBindGroupId(e.target.value)}
+                      >
+                        {orderedGroups.map((g) => (
+                          <option key={g.group_id} value={g.group_id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
 
-              <div className="field-row">
-                <div className="field">
-                  <label>Label</label>
-                  <input
-                    className="input"
-                    placeholder="Friendly display name"
-                    value={bindLabel}
-                    onChange={(e) => setBindLabel(e.target.value)}
-                  />
-                </div>
-                <div className="field">
-                  <label>Working Directory (cwd)</label>
-                  <input
-                    className="input"
-                    placeholder="C:\Users\Mark\Desktop\MyRepos\agent_systems"
-                    value={bindCwd}
-                    onChange={(e) => setBindCwd(e.target.value)}
-                  />
-                </div>
-              </div>
+                  <div className="field-row">
+                    <div className="field">
+                      <label>Label</label>
+                      <input
+                        className="input"
+                        placeholder="Friendly display name"
+                        value={bindLabel}
+                        onChange={(e) => setBindLabel(e.target.value)}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Working Directory (cwd)</label>
+                      <input
+                        className="input"
+                        placeholder="C:\Users\Mark\Desktop\MyRepos\agent_systems"
+                        value={bindCwd}
+                        onChange={(e) => setBindCwd(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
             </div>
             <div className="modal-footer">
               <button className="btn" onClick={() => setShowBindModal(false)}>
                 Cancel
               </button>
-              <button className="btn btn-primary" onClick={() => void handleBindSubmit()}>
-                Bind Session
+              <button
+                className="btn btn-primary"
+                disabled={
+                  bindSubmitting ||
+                  (bindTab === "discover" && bindSelectedKeys.length === 0)
+                }
+                onClick={() => void handleBindSubmit()}
+              >
+                {bindSubmitting
+                  ? "Binding..."
+                  : bindTab === "discover" && bindSelectedKeys.length > 1
+                  ? `Bind ${bindSelectedKeys.length} Sessions`
+                  : "Bind Session"}
               </button>
             </div>
           </div>
