@@ -167,11 +167,9 @@ function formatTurnStats(stats?: TurnStats, showDollarCost = false): string {
   return parts.join(" · ");
 }
 
-function formatRelativeAge(ts?: string, nowMs = Date.now()): string {
-  if (!ts) return "";
-  const ms = Date.parse(ts);
-  if (Number.isNaN(ms)) return ts.slice(11, 19);
-  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+function formatRelativeAgeFromMs(tsMs: number | null, rawTs?: string, nowMs = Date.now()): string {
+  if (tsMs === null) return rawTs ? rawTs.slice(11, 19) : "";
+  const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
   if (diffSec < 45) return "just now";
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return `${mins}m ago`;
@@ -181,11 +179,10 @@ function formatRelativeAge(ts?: string, nowMs = Date.now()): string {
   return `${days}d ago`;
 }
 
-function turnAgeMinutes(ts?: string, nowMs = Date.now()): number | null {
+function parseTimestampMs(ts?: string): number | null {
   if (!ts) return null;
   const ms = Date.parse(ts);
-  if (Number.isNaN(ms)) return null;
-  return Math.max(0, (nowMs - ms) / 60000);
+  return Number.isNaN(ms) ? null : ms;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -638,6 +635,9 @@ export function SessionChatPane({
     return m;
   }, [pins]);
 
+  // Pre-parse ISO timestamps once per turns update so 30s age ticks do O(1) subtraction instead of 3x Date.parse
+  const parsedTurnTimes = useMemo(() => turns.map((t) => parseTimestampMs(t.timestamp)), [turns]);
+
   const { visibleTurns, hiddenCount, autoCollapsedCount, clientIgnoredCount, inScopeTotal } =
     useMemo(() => {
       let hidden = 0;
@@ -648,24 +648,30 @@ export function SessionChatPane({
       const collapseMin = getCollapseThresholdMinutes(chatSettings);
 
       // Step 1: Hard-ignore turns older than ignoreMin (never rendered in UI frame)
-      const inScope: Array<{ turn: TranscriptTurn; index: number }> = [];
+      const inScope: Array<{ turn: TranscriptTurn; index: number; tsMs: number | null }> = [];
       turns.forEach((t, idx) => {
         const isLive = Boolean(t.streaming);
-        const ageMin = turnAgeMinutes(t.timestamp, nowMs);
+        const tsMs = parsedTurnTimes[idx];
+        const ageMin = tsMs !== null ? Math.max(0, (nowMs - tsMs) / 60000) : null;
         if (ignoreMin !== undefined && !isLive && ageMin !== null && ageMin > ignoreMin) {
           ignoredCnt++;
           return;
         }
-        inScope.push({ turn: t, index: idx });
+        inScope.push({ turn: t, index: idx, tsMs });
       });
 
       const recentStartPos = Math.max(0, inScope.length - RECENT_MESSAGES_COUNT);
-      const items: Array<{ turn: TranscriptTurn; index: number; key: string; isCollapsed: boolean }> =
-        [];
+      const items: Array<{
+        turn: TranscriptTurn;
+        index: number;
+        key: string;
+        tsMs: number | null;
+        isCollapsed: boolean;
+      }> = [];
 
-      inScope.forEach(({ turn: t, index: idx }, pos) => {
+      inScope.forEach(({ turn: t, index: idx, tsMs }, pos) => {
         const key = `${sid}:${idx}:${t.timestamp || ""}`;
-        const ageMin = turnAgeMinutes(t.timestamp, nowMs);
+        const ageMin = tsMs !== null ? Math.max(0, (nowMs - tsMs) / 60000) : null;
         const isLive = Boolean(t.streaming);
 
         if (historyMode === "recent") {
@@ -674,7 +680,7 @@ export function SessionChatPane({
             return;
           }
           const isCollapsed = key in collapsedTurns ? Boolean(collapsedTurns[key]) : false;
-          items.push({ turn: t, index: idx, key, isCollapsed });
+          items.push({ turn: t, index: idx, key, tsMs, isCollapsed });
           return;
         }
 
@@ -701,7 +707,7 @@ export function SessionChatPane({
         const isCollapsed =
           key in collapsedTurns ? Boolean(collapsedTurns[key]) : defaultCollapsed;
         if (defaultCollapsed && isCollapsed) collapsedCnt++;
-        items.push({ turn: t, index: idx, key, isCollapsed });
+        items.push({ turn: t, index: idx, key, tsMs, isCollapsed });
       });
 
       return {
@@ -711,7 +717,7 @@ export function SessionChatPane({
         clientIgnoredCount: ignoredCnt,
         inScopeTotal: inScope.length,
       };
-    }, [turns, sid, nowMs, historyMode, chatSettings, collapsedTurns]);
+    }, [turns, parsedTurnTimes, sid, nowMs, historyMode, chatSettings, collapsedTurns]);
 
   const totalIgnoredOlder = Math.max(ignoredOlderCount, clientIgnoredCount);
   const hideLabel = formatHistoryThreshold(
@@ -1306,7 +1312,7 @@ export function SessionChatPane({
             </div>
           )}
 
-          {displayedTurns.map(({ turn: t, key, isCollapsed }) => (
+          {displayedTurns.map(({ turn: t, key, tsMs, isCollapsed }) => (
             <TurnCard
               key={key}
               turn={t}
@@ -1318,7 +1324,7 @@ export function SessionChatPane({
               isCopied={copiedTurnKey === key}
               searchMatch={Boolean(searchLower)}
               showDollarCost={billingMode === "api"}
-              relTime={formatRelativeAge(t.timestamp, nowMs)}
+              relTime={formatRelativeAgeFromMs(tsMs, t.timestamp, nowMs)}
               onExpand={handleExpandTurn}
               onToggleCollapse={handleToggleCollapseTurn}
               onTogglePin={handleTogglePinTurn}

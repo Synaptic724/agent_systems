@@ -142,6 +142,32 @@ class TestPerfOptimizations(unittest.TestCase):
                     ctx2 = discover_sessions.read_session_context("claude", sid)
                 self.assertEqual(ctx2["context_used"], 10000)
 
+                # O(1) transcript file signature matches stat without reading file
+                mtime_ns, size = discover_sessions.get_transcript_file_sig("claude", sid)
+                st = tfile.stat()
+                self.assertEqual((mtime_ns, size), (st.st_mtime_ns, st.st_size))
+
+    def test_list_live_kv_agents_fast_paths_empty_bucket(self) -> None:
+        import asyncio
+        import types
+
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "nats"))
+        try:
+            import nats_bus
+        except ImportError:
+            self.skipTest("nats-py not installed in stdlib unittest env")
+            return
+
+        class _EmptyKv:
+            async def status(self) -> object:
+                return types.SimpleNamespace(values=0)
+
+            async def keys(self) -> list[str]:
+                raise AssertionError("Should fast-path empty KV bucket without calling keys()")
+
+        agents = asyncio.run(nats_bus.list_live_kv_agents(None, kv=_EmptyKv()))
+        self.assertEqual(agents, [])
+
 
 if __name__ == "__main__":
     unittest.main()

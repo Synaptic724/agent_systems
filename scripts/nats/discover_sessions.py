@@ -711,6 +711,23 @@ def filter_items_since_minutes(
     return kept, ignored
 
 
+def get_transcript_file_sig(runtime: str, session_id: str) -> tuple[int, int]:
+    """Return ``(mtime_ns, size_bytes)`` for the session's disk transcript in O(1) without reading it."""
+    if runtime == "agy":
+        tpath = _find_agy_transcript_path(session_id)
+    elif runtime == "claude":
+        tpath = _find_claude_transcript_path(session_id)
+    else:
+        return (0, 0)
+    if tpath is None:
+        return (0, 0)
+    try:
+        st = tpath.stat()
+        return (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return (0, 0)
+
+
 def read_transcript(runtime: str, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
     """Read normalized transcript turns for either ``agy`` or ``claude``."""
     if runtime == "agy":

@@ -457,8 +457,8 @@ export function AgentWatch({
       }
       try {
         const sinceMin = getIgnoreThresholdMinutes(chatSettingsRef.current);
-        const res = await api.getTranscript(sid, 120, sinceMin);
-        if (streamingRef.current[sid]) return;
+        const res = await api.getTranscript(sid, 120, sinceMin, silent);
+        if (streamingRef.current[sid] || res.notModified) return;
         setIgnoredOlderBySession((prev) => {
           const nextCnt = res.ignored_older_count || 0;
           return prev[sid] === nextCnt ? prev : { ...prev, [sid]: nextCnt };

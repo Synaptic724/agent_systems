@@ -609,7 +609,7 @@ class PgMessageStore:
     def list_agents_board(
         self, active_minutes: int = DEFAULT_ACTIVE_MINUTES
     ) -> dict[str, object]:
-        """Return active and inactive agent boards split by ``active_minutes``."""
+        """Return active and inactive agent boards split by ``active_minutes`` (single-pass JOIN)."""
         window = max(1, int(active_minutes))
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -619,12 +619,13 @@ class PgMessageStore:
                         a.*,
                         EXTRACT(EPOCH FROM (now() - a.last_seen_at))::bigint AS idle_seconds,
                         (a.last_seen_at >= now() - make_interval(mins => %s)) AS active,
-                        COALESCE(
-                            (SELECT array_agg(rm.room_id ORDER BY rm.room_id)
-                             FROM room_members rm WHERE rm.agent_id = a.agent_id),
-                            '{}'::text[]
-                        ) AS rooms
+                        COALESCE(rm.rooms, '{}'::text[]) AS rooms
                     FROM agents a
+                    LEFT JOIN (
+                        SELECT agent_id, array_agg(room_id ORDER BY room_id) AS rooms
+                        FROM room_members
+                        GROUP BY agent_id
+                    ) rm ON rm.agent_id = a.agent_id
                     ORDER BY a.last_seen_at DESC
                     """,
                     (window,),
@@ -721,7 +722,7 @@ class PgMessageStore:
                 return [str(r["agent_id"]) for r in cur.fetchall()]
 
     def list_rooms(self, viewer: Optional[str] = None) -> list[dict[str, object]]:
-        """List all public rooms plus any private rooms ``viewer`` belongs to."""
+        """List all public rooms plus any private rooms ``viewer`` belongs to (single-pass JOIN)."""
         with self._connect() as conn:
             with conn.cursor() as cur:
                 if viewer:
@@ -729,17 +730,24 @@ class PgMessageStore:
                         """
                         SELECT
                             r.*,
-                            COALESCE(
-                                (SELECT array_agg(rm.agent_id ORDER BY rm.agent_id)
-                                 FROM room_members rm WHERE rm.room_id = r.room_id),
-                                '{}'::text[]
-                            ) AS members,
-                            (SELECT count(*) FROM agent_messages m WHERE m.room_id = r.room_id) AS message_count
+                            COALESCE(rm.members, '{}'::text[]) AS members,
+                            COALESCE(mc.message_count, 0) AS message_count
                         FROM rooms r
+                        LEFT JOIN (
+                            SELECT room_id, array_agg(agent_id ORDER BY agent_id) AS members
+                            FROM room_members
+                            GROUP BY room_id
+                        ) rm ON rm.room_id = r.room_id
+                        LEFT JOIN (
+                            SELECT room_id, count(*) AS message_count
+                            FROM agent_messages
+                            WHERE room_id <> ''
+                            GROUP BY room_id
+                        ) mc ON mc.room_id = r.room_id
                         WHERE (NOT r.is_private)
                            OR EXISTS (
-                               SELECT 1 FROM room_members rm
-                               WHERE rm.room_id = r.room_id AND rm.agent_id = %s
+                               SELECT 1 FROM room_members rmv
+                               WHERE rmv.room_id = r.room_id AND rmv.agent_id = %s
                            )
                         ORDER BY r.room_id
                         """,
@@ -750,13 +758,20 @@ class PgMessageStore:
                         """
                         SELECT
                             r.*,
-                            COALESCE(
-                                (SELECT array_agg(rm.agent_id ORDER BY rm.agent_id)
-                                 FROM room_members rm WHERE rm.room_id = r.room_id),
-                                '{}'::text[]
-                            ) AS members,
-                            (SELECT count(*) FROM agent_messages m WHERE m.room_id = r.room_id) AS message_count
+                            COALESCE(rm.members, '{}'::text[]) AS members,
+                            COALESCE(mc.message_count, 0) AS message_count
                         FROM rooms r
+                        LEFT JOIN (
+                            SELECT room_id, array_agg(agent_id ORDER BY agent_id) AS members
+                            FROM room_members
+                            GROUP BY room_id
+                        ) rm ON rm.room_id = r.room_id
+                        LEFT JOIN (
+                            SELECT room_id, count(*) AS message_count
+                            FROM agent_messages
+                            WHERE room_id <> ''
+                            GROUP BY room_id
+                        ) mc ON mc.room_id = r.room_id
                         WHERE NOT r.is_private
                         ORDER BY r.room_id
                         """
@@ -1043,6 +1058,33 @@ class PgMessageStore:
             with conn.cursor() as cur:
                 cur.execute(
                     "SELECT * FROM agent_command.session_bindings WHERE session_id = %s",
+                    (session_id,),
+                )
+                row = cur.fetchone()
+                return _format_row(row) if row is not None else None
+
+    def get_ui_session_transcript_meta(self, session_id: str) -> Optional[dict[str, object]]:
+        """Fetch binding state plus O(1) indexed turn count/watermark for ETag validation."""
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        s.session_id,
+                        s.runtime,
+                        s.desired_state,
+                        s.updated_at,
+                        (SELECT count(*) FROM agent_command.turns t WHERE t.session_id = s.session_id) AS turn_count,
+                        (
+                            SELECT COALESCE(t.completed_at, t.created_at)
+                            FROM agent_command.turns t
+                            WHERE t.session_id = s.session_id
+                            ORDER BY t.created_at DESC
+                            LIMIT 1
+                        ) AS latest_turn_at
+                    FROM agent_command.session_bindings s
+                    WHERE s.session_id = %s
+                    """,
                     (session_id,),
                 )
                 row = cur.fetchone()

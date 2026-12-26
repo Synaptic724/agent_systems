@@ -37,6 +37,16 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+type MacrosListResult = { ok: boolean; count: number; macros: MacroRecord[] };
+const _macrosCache = new Map<string, { ts: number; data: MacrosListResult }>();
+const _macrosInflight = new Map<string, Promise<MacrosListResult>>();
+const _transcriptEtags = new Map<string, string>();
+
+function invalidateMacrosCache(): void {
+  _macrosCache.clear();
+  _macrosInflight.clear();
+}
+
 export const api = {
   health: () => jsonFetch<HealthResponse>("/api/health"),
 
@@ -168,12 +178,31 @@ export const api = {
       { method: "POST" }
     ),
 
-  listMacros: (category = "") =>
-    jsonFetch<{ ok: boolean; count: number; macros: MacroRecord[] }>(
-      `/api/macros${category ? `?category=${encodeURIComponent(category)}` : ""}`
-    ),
+  listMacros: (category = "", force = false): Promise<MacrosListResult> => {
+    const key = category || "";
+    const now = Date.now();
+    if (!force) {
+      const hit = _macrosCache.get(key);
+      if (hit && now - hit.ts < 5000) {
+        return Promise.resolve(hit.data);
+      }
+      const pending = _macrosInflight.get(key);
+      if (pending) return pending;
+    }
+    const url = `/api/macros${key ? `?category=${encodeURIComponent(key)}` : ""}`;
+    const p = jsonFetch<MacrosListResult>(url)
+      .then((data) => {
+        _macrosCache.set(key, { ts: Date.now(), data });
+        return data;
+      })
+      .finally(() => {
+        _macrosInflight.delete(key);
+      });
+    _macrosInflight.set(key, p);
+    return p;
+  },
 
-  saveMacro: (payload: {
+  saveMacro: async (payload: {
     macro_id?: string;
     name: string;
     category?: string;
@@ -181,16 +210,23 @@ export const api = {
     send_immediately?: boolean;
     created_by?: string;
     sort_order?: number;
-  }) =>
-    jsonFetch<{ ok: boolean; macro: MacroRecord }>("/api/macros", {
+  }) => {
+    const res = await jsonFetch<{ ok: boolean; macro: MacroRecord }>("/api/macros", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    });
+    invalidateMacrosCache();
+    return res;
+  },
 
-  deleteMacro: (macroId: string) =>
-    jsonFetch<{ ok: boolean; deleted: boolean }>(`/api/macros/${encodeURIComponent(macroId)}`, {
-      method: "DELETE",
-    }),
+  deleteMacro: async (macroId: string) => {
+    const res = await jsonFetch<{ ok: boolean; deleted: boolean }>(
+      `/api/macros/${encodeURIComponent(macroId)}`,
+      { method: "DELETE" }
+    );
+    invalidateMacrosCache();
+    return res;
+  },
 
   listGroups: () => jsonFetch<{ ok: boolean; groups: UiGroup[] }>("/api/groups"),
 
@@ -318,39 +354,72 @@ export const api = {
       { method: "POST" }
     ),
 
-  getTranscript: (sessionId: string, limit = 80, sinceMinutes?: number) => {
+  getTranscript: async (
+    sessionId: string,
+    limit = 80,
+    sinceMinutes?: number,
+    allowNotModified = false
+  ): Promise<{
+    ok: boolean;
+    notModified?: boolean;
+    session_id: string;
+    runtime: RuntimeKind;
+    busy: boolean;
+    active_turn?: {
+      session_id: string;
+      runtime: RuntimeKind;
+      prompt: string;
+      text: string;
+      tools: string[];
+      request_id: string;
+    } | null;
+    desired_state: "running" | "stopped";
+    disk_turns: TranscriptTurn[];
+    app_turns: Array<{
+      turn_id: string;
+      prompt: string;
+      response_text: string;
+      tools_used: string[];
+      attachments?: AttachmentItem[];
+      stats?: TurnStats;
+      status: string;
+      created_at: string;
+    }>;
+    ignored_older_count?: number;
+  }> => {
     const qs = new URLSearchParams();
     qs.set("limit", String(limit));
     if (sinceMinutes && sinceMinutes > 0) {
       qs.set("since_minutes", String(Math.floor(sinceMinutes)));
     }
-    return jsonFetch<{
-      ok: boolean;
-      session_id: string;
-      runtime: RuntimeKind;
-      busy: boolean;
-      active_turn?: {
-        session_id: string;
-        runtime: RuntimeKind;
-        prompt: string;
-        text: string;
-        tools: string[];
-        request_id: string;
-      } | null;
-      desired_state: "running" | "stopped";
-      disk_turns: TranscriptTurn[];
-      app_turns: Array<{
-        turn_id: string;
-        prompt: string;
-        response_text: string;
-        tools_used: string[];
-        attachments?: AttachmentItem[];
-        stats?: TurnStats;
-        status: string;
-        created_at: string;
-      }>;
-      ignored_older_count?: number;
-    }>(`/api/sessions/${encodeURIComponent(sessionId)}/transcript?${qs.toString()}`);
+    const url = `/api/sessions/${encodeURIComponent(sessionId)}/transcript?${qs.toString()}`;
+    const headers: Record<string, string> = {};
+    const prevEtag = allowNotModified ? _transcriptEtags.get(url) : undefined;
+    if (prevEtag) {
+      headers["If-None-Match"] = prevEtag;
+    }
+    const res = await fetch(url, { headers });
+    if (res.status === 304) {
+      return {
+        ok: true,
+        notModified: true,
+        session_id: sessionId,
+        runtime: "agy",
+        busy: false,
+        desired_state: "running",
+        disk_turns: [],
+        app_turns: [],
+      };
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.detail || data.error || `HTTP ${res.status}`);
+    }
+    const nextEtag = res.headers.get("etag");
+    if (nextEtag) {
+      _transcriptEtags.set(url, nextEtag);
+    }
+    return data;
   },
 
   async streamTurn(

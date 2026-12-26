@@ -937,6 +937,11 @@ textarea {
   overflow-wrap: break-word;
 }
 
+.turn-card:not(.collapsed) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
 .turn-card.user {
   background: var(--bg-subtle);
   border: 1px solid var(--border);

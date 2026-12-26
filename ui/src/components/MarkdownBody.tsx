@@ -35,23 +35,24 @@ export function extractMarkdownHeadings(
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const out: MarkdownHeadingItem[] = [];
   let inFence = false;
-  let fenceChar = "`";
-  let fenceLen = 3;
+  let closeFenceRe: RegExp | null = null;
   let idx = 0;
 
   for (const line of lines) {
-    const fence = line.match(/^(`{3,}|~{3,})/);
-    if (fence) {
-      if (!inFence) {
+    if (!inFence) {
+      const fence = line.match(/^(`{3,}|~{3,})/);
+      if (fence) {
         inFence = true;
-        fenceChar = fence[1][0];
-        fenceLen = fence[1].length;
-      } else if (new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(line)) {
-        inFence = false;
+        closeFenceRe = new RegExp(`^${fence[1][0]}{${fence[1].length},}\\s*$`);
+        continue;
       }
+    } else if (closeFenceRe && closeFenceRe.test(line)) {
+      inFence = false;
+      closeFenceRe = null;
+      continue;
+    } else {
       continue;
     }
-    if (inFence) continue;
     const m = line.match(/^(#{1,6})\s+(.+)$/);
     if (m) {
       const cleanLabel = m[2]
@@ -296,9 +297,9 @@ export const MarkdownBody = React.memo(function MarkdownBody({
       const markerLen = fence[1].length;
       const lang = fence[2].trim().split(/\s+/)[0] || "";
       const codeLines: string[] = [];
+      const closeRe = new RegExp(`^${marker}{${markerLen},}\\s*$`);
       i++;
       while (i < lines.length) {
-        const closeRe = new RegExp(`^${marker}{${markerLen},}\\s*$`);
         if (closeRe.test(lines[i])) {
           i++;
           break;

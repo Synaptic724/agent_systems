@@ -42,7 +42,8 @@ import uuid
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 import uvicorn
@@ -83,7 +84,7 @@ _models_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 _claude_auth_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 _file_roots_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 _nats_lock: Optional[asyncio.Lock] = None
-_shared_nats: dict[str, Any] = {"nc": None, "js": None, "stream_ready": False}
+_shared_nats: dict[str, Any] = {"nc": None, "js": None, "kv": None, "stream_ready": False}
 
 
 def _get_nats_lock() -> asyncio.Lock:
@@ -111,8 +112,10 @@ async def _get_shared_nats() -> tuple[Any, Any]:
                 pass
         nc, js = await nats_bus.connect_bus(NATS_URL)
         await nats_bus.ensure_stream(js, NATS_STREAM)
+        kv = await nats_bus.ensure_presence_kv(js)
         _shared_nats["nc"] = nc
         _shared_nats["js"] = js
+        _shared_nats["kv"] = kv
         _shared_nats["stream_ready"] = True
         return nc, js
 
@@ -123,6 +126,7 @@ async def _reset_shared_nats() -> None:
         nc = _shared_nats["nc"]
         _shared_nats["nc"] = None
         _shared_nats["js"] = None
+        _shared_nats["kv"] = None
         _shared_nats["stream_ready"] = False
         if nc is not None:
             try:
@@ -184,6 +188,7 @@ def _get_cached_discovery(max_age_seconds: float = 20.0) -> dict[str, Any]:
 
 
 app = FastAPI(title="SynapticCommand", version="1.0.0")
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -1100,13 +1105,33 @@ async def api_stop_session(session_id: str) -> dict[str, Any]:
 @app.get("/api/sessions/{session_id}/transcript")
 async def api_session_transcript(
     session_id: str,
+    request: Request,
     limit: int = Query(default=120, ge=1, le=400),
     since_minutes: Optional[int] = Query(default=None, ge=1, le=525600),
-) -> dict[str, Any]:
-    binding = await asyncio.to_thread(store.get_ui_session, session_id)
-    if binding is None:
+) -> Response:
+    meta = await asyncio.to_thread(store.get_ui_session_transcript_meta, session_id)
+    if meta is None:
         raise HTTPException(status_code=404, detail="Session binding not found.")
-    runtime = str(binding["runtime"])
+    runtime = str(meta["runtime"])
+    disk_mtime_ns, disk_size = await asyncio.to_thread(
+        discover_sessions.get_transcript_file_sig, runtime, session_id
+    )
+    active_turn = bridge.get_active_snapshot(session_id)
+    is_busy = bridge.is_busy(session_id)
+    active_sig = (
+        f"{len(str(active_turn.get('text') or ''))}:{len(active_turn.get('tools') or [])}"
+        if active_turn
+        else "idle"
+    )
+    # When time-window filtering is enabled, rotate the ETag bucket every 30s so aging turns expire
+    time_bucket = int(time.time() // 30) if (since_minutes and since_minutes > 0) else 0
+    etag = (
+        f'W/"{session_id}:{disk_mtime_ns}:{disk_size}:{meta.get("turn_count", 0)}:'
+        f'{meta.get("latest_turn_at", "")}:{meta.get("desired_state", "running")}:'
+        f'{int(is_busy)}:{active_sig}:{limit}:{since_minutes or 0}:{time_bucket}"'
+    )
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
 
     async def _read_disk() -> list[dict[str, Any]]:
         try:
@@ -1127,17 +1152,18 @@ async def api_session_transcript(
     app_turns, ignored_app = discover_sessions.filter_items_since_minutes(
         app_turns, "created_at", since_minutes, now=now_utc
     )
-    return {
+    payload = {
         "ok": True,
         "session_id": session_id,
         "runtime": runtime,
-        "busy": bridge.is_busy(session_id),
-        "active_turn": bridge.get_active_snapshot(session_id),
-        "desired_state": binding.get("desired_state", "running"),
+        "busy": is_busy,
+        "active_turn": active_turn,
+        "desired_state": meta.get("desired_state", "running"),
         "disk_turns": disk_turns,
         "app_turns": app_turns,
         "ignored_older_count": ignored_disk if ignored_disk > 0 else ignored_app,
     }
+    return JSONResponse(content=payload, headers={"ETag": etag, "Cache-Control": "no-cache"})
 
 
 async def _publish_session_event_best_effort(session_id: str, payload: dict[str, Any]) -> None:
@@ -1362,7 +1388,7 @@ async def api_hub_overview(window: int = Query(default=15, ge=1, le=1440)) -> di
 
         si, kv_live, inbox_pairs = await asyncio.gather(
             js.stream_info(NATS_STREAM),
-            nats_bus.list_live_kv_agents(js),
+            nats_bus.list_live_kv_agents(js, kv=_shared_nats["kv"]),
             asyncio.gather(*(_inbox_pending(aid) for aid in all_agents)),
         )
         nats_summary = {

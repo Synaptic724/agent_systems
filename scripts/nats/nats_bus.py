@@ -202,11 +202,21 @@ async def touch_presence(
     return row
 
 
-async def list_live_kv_agents(js) -> list[str]:
-    """Return sorted agent IDs currently unexpired in ``AGENT_PRESENCE`` KV."""
-    kv = await ensure_presence_kv(js)
+async def list_live_kv_agents(js, *, kv: Any = None) -> list[str]:
+    """Return sorted agent IDs currently unexpired in ``AGENT_PRESENCE`` KV.
+
+    Fast-paths empty KV buckets via ``kv.status()`` (~1 ms) to avoid spawning
+    and tearing down an ephemeral JetStream consumer (~50 ms) when 0 keys exist.
+    """
+    bucket = kv if kv is not None else await ensure_presence_kv(js)
     try:
-        keys = await kv.keys()
+        st = await bucket.status()
+        if int(getattr(st, "values", 0) or 0) == 0:
+            return []
+    except Exception:
+        pass
+    try:
+        keys = await bucket.keys()
     except NoKeysError:
         return []
     return sorted(keys)

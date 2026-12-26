@@ -535,25 +535,36 @@ export function DocumentViewerPane({
     return lineNum >= activeTab.lineStart && lineNum <= end;
   };
 
+  const activeSearchQuery = showFind ? findQuery.trim() : "";
+
+  // Pre-tokenize code / JSON lines once per file+mode so popover/resize/copy interactions don't re-run regexes
+  const memoizedHighlightedLines = useMemo(() => {
+    if (!doc) return null;
+    if (viewMode === "text") return null;
+    if (doc.kind === "json") {
+      return displayLines.map((line, idx) => highlightJsonLine(line, idx));
+    }
+    if (doc.kind === "code") {
+      const lang = doc.language || "text";
+      return displayLines.map((line, idx) => highlightCodeLine(line, lang, idx));
+    }
+    return null;
+  }, [doc, viewMode, displayLines]);
+
   const renderLineTable = (mode: "text" | "code" | "json") => {
-    const query = showFind ? findQuery.trim() : "";
-    const lang = doc?.language || "text";
+    const query = activeSearchQuery;
+    const precomputed = !query && mode !== "text" ? memoizedHighlightedLines : null;
     return (
       <div className={`doc-code-wrap ${wordWrap ? "wrap" : "nowrap"}`}>
         {displayLines.map((line, idx) => {
           const lineNum = idx + 1;
           const anchored = isLineAnchored(lineNum);
           const isActiveSearch = activeMatchLine === lineNum;
-          let rendered: React.ReactNode;
-          if (query) {
-            rendered = highlightSearchInText(line, query, idx, activeMatchLine);
-          } else if (mode === "json") {
-            rendered = highlightJsonLine(line, idx);
-          } else if (mode === "code") {
-            rendered = highlightCodeLine(line, lang, idx);
-          } else {
-            rendered = line || "\u00A0";
-          }
+          const rendered: React.ReactNode = query
+            ? highlightSearchInText(line, query, idx, activeMatchLine)
+            : precomputed
+            ? precomputed[idx]
+            : line || "\u00A0";
           return (
             <div
               key={idx}
