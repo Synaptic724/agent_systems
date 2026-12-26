@@ -449,7 +449,10 @@ export const SessionChatPane = React.memo(function SessionChatPane({
   const [showJumpLatest, setShowJumpLatest] = useState(false);
 
   const nearBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const feedInnerRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
@@ -519,27 +522,91 @@ export const SessionChatPane = React.memo(function SessionChatPane({
     };
   }, [composerPopover]);
 
+  const pinScrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !nearBottomRef.current) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    window.requestAnimationFrame(() => {
+      if (scrollRef.current && nearBottomRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        lastScrollTopRef.current = scrollRef.current.scrollTop;
+      }
+      programmaticScrollRef.current = false;
+    });
+  }, []);
+
   useEffect(() => {
-    if (scrollRef.current && nearBottomRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [turns, sid, historyMode]);
+    pinScrollToBottom();
+  }, [turns, sid, historyMode, pinScrollToBottom]);
+
+  // Keep pinned to bottom whenever streamed content, images, or composer height changes resize the feed
+  useEffect(() => {
+    const inner = feedInnerRef.current;
+    const scroller = scrollRef.current;
+    if (!inner || !scroller || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (nearBottomRef.current) {
+        pinScrollToBottom();
+      } else {
+        const dist = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+        setShowJumpLatest(dist >= 110);
+      }
+    });
+    ro.observe(inner);
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  }, [pinScrollToBottom, sid]);
 
   const handleScrollMessages = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = dist < 110;
-    nearBottomRef.current = near;
-    setShowJumpLatest(!near);
+    if (programmaticScrollRef.current) {
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+    const curTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = curTop;
+
+    const dist = el.scrollHeight - curTop - el.clientHeight;
+    // If already pinned to bottom, only unpin when the user genuinely scrolls UP —
+    // never merely because a streaming response or composer resize increased scrollHeight.
+    if (nearBottomRef.current) {
+      if (curTop < prevTop - 4 && dist >= 80) {
+        nearBottomRef.current = false;
+        setShowJumpLatest(true);
+      }
+      return;
+    }
+    if (dist < 80) {
+      nearBottomRef.current = true;
+      setShowJumpLatest(false);
+    } else {
+      setShowJumpLatest(true);
+    }
   };
 
   const jumpToLatest = () => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     nearBottomRef.current = true;
     setShowJumpLatest(false);
+    programmaticScrollRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    window.setTimeout(() => {
+      if (scrollRef.current) {
+        lastScrollTopRef.current = scrollRef.current.scrollTop;
+      }
+      programmaticScrollRef.current = false;
+    }, 350);
+  };
+
+  const submitAndPin = () => {
+    nearBottomRef.current = true;
+    setShowJumpLatest(false);
+    onSubmitOrQueue();
   };
 
   const startInlineRename = () => {
@@ -1237,6 +1304,7 @@ export const SessionChatPane = React.memo(function SessionChatPane({
           ref={scrollRef}
           onScroll={handleScrollMessages}
         >
+          <div className="messages-feed-inner" ref={feedInnerRef}>
           {error && <div className="inline-error">{error}</div>}
           {isLoading && turns.length === 0 && (
             <div style={{ textAlign: "center", color: "var(--text-muted)", fontSize: 13 }}>
@@ -1361,6 +1429,7 @@ export const SessionChatPane = React.memo(function SessionChatPane({
               onQuote={quoteTurnToComposer}
             />
           ))}
+          </div>
         </div>
 
         {showJumpLatest && (
@@ -1535,7 +1604,7 @@ export const SessionChatPane = React.memo(function SessionChatPane({
                 onSteer();
               } else if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                onSubmitOrQueue();
+                submitAndPin();
               }
             }}
           />
@@ -2041,7 +2110,7 @@ export const SessionChatPane = React.memo(function SessionChatPane({
               )}
               <button
                 className="btn btn-sm btn-primary composer-send-btn"
-                onClick={onSubmitOrQueue}
+                onClick={submitAndPin}
                 disabled={
                   (!draft.trim() && pendingAttachments.length === 0) ||
                   session.desired_state === "stopped"

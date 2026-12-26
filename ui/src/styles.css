@@ -891,16 +891,24 @@ textarea {
   flex: 1;
   overflow-y: auto;
   overflow-x: auto;
+  overflow-anchor: none;
   scrollbar-gutter: stable;
   padding: 20px 24px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
 }
 
-.messages-scroll.hscroll-enabled > .turn-card,
-.messages-scroll.hscroll-enabled > .hub-msg-card,
-.messages-scroll.hscroll-enabled > .age-filter-banner {
+.messages-feed-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  width: 100%;
+}
+
+.messages-scroll.hscroll-enabled .messages-feed-inner > .turn-card,
+.messages-scroll.hscroll-enabled .messages-feed-inner > .hub-msg-card,
+.messages-scroll.hscroll-enabled .messages-feed-inner > .age-filter-banner {
   min-width: var(--chat-min-width, 0px);
 }
 
@@ -937,7 +945,8 @@ textarea {
   overflow-wrap: break-word;
 }
 
-.turn-card:not(.collapsed) {
+/* Only virtualize older off-screen turns so the latest 8 always have exact height (prevents scroll jump) */
+.turn-card:not(.collapsed):not(:nth-last-child(-n+8)) {
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
 }

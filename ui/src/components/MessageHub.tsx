@@ -357,7 +357,10 @@ export function MessageHub({
   const [relayPrompt, setRelayPrompt] = useState("");
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const feedInnerRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
+  const programmaticScrollRef = useRef(false);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composerControlsRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -563,27 +566,82 @@ export function MessageHub({
     };
   }, []);
 
+  const pinScrollToBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !nearBottomRef.current) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    lastScrollTopRef.current = el.scrollTop;
+    window.requestAnimationFrame(() => {
+      if (scrollRef.current && nearBottomRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+        lastScrollTopRef.current = scrollRef.current.scrollTop;
+      }
+      programmaticScrollRef.current = false;
+    });
+  }, []);
+
   useEffect(() => {
-    if (scrollRef.current && nearBottomRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [messages, channelKey, historyMode]);
+    pinScrollToBottom();
+  }, [messages, channelKey, historyMode, pinScrollToBottom]);
+
+  useEffect(() => {
+    const inner = feedInnerRef.current;
+    const scroller = scrollRef.current;
+    if (!inner || !scroller || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => {
+      if (nearBottomRef.current) {
+        pinScrollToBottom();
+      } else {
+        const dist = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+        setShowJumpLatest(dist >= 110);
+      }
+    });
+    ro.observe(inner);
+    ro.observe(scroller);
+    return () => ro.disconnect();
+  }, [pinScrollToBottom, channelKey]);
 
   const handleScrollMessages = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = dist < 110;
-    nearBottomRef.current = near;
-    setShowJumpLatest(!near);
+    if (programmaticScrollRef.current) {
+      lastScrollTopRef.current = el.scrollTop;
+      return;
+    }
+    const curTop = el.scrollTop;
+    const prevTop = lastScrollTopRef.current;
+    lastScrollTopRef.current = curTop;
+
+    const dist = el.scrollHeight - curTop - el.clientHeight;
+    if (nearBottomRef.current) {
+      if (curTop < prevTop - 4 && dist >= 80) {
+        nearBottomRef.current = false;
+        setShowJumpLatest(true);
+      }
+      return;
+    }
+    if (dist < 80) {
+      nearBottomRef.current = true;
+      setShowJumpLatest(false);
+    } else {
+      setShowJumpLatest(true);
+    }
   };
 
   const jumpToLatest = () => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
     nearBottomRef.current = true;
     setShowJumpLatest(false);
+    programmaticScrollRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    window.setTimeout(() => {
+      if (scrollRef.current) {
+        lastScrollTopRef.current = scrollRef.current.scrollTop;
+      }
+      programmaticScrollRef.current = false;
+    }, 350);
   };
 
   // Screenshot upload / paste / drag-and-drop
@@ -677,7 +735,11 @@ export function MessageHub({
     }
   };
 
-  const handleSend = () => void sendHubText(body, pendingAttachments);
+  const handleSend = () => {
+    nearBottomRef.current = true;
+    setShowJumpLatest(false);
+    void sendHubText(body, pendingAttachments);
+  };
 
   const handleCreateRoom = async () => {
     if (!newRoomId.trim()) return;
@@ -1304,6 +1366,7 @@ export function MessageHub({
             ref={scrollRef}
             onScroll={handleScrollMessages}
           >
+            <div className="messages-feed-inner" ref={feedInnerRef}>
             {error && <div className="inline-error">{error}</div>}
 
             {(hiddenCount > 0 || autoCollapsedCount > 0 || historyMode !== "filtered") &&
@@ -1421,6 +1484,7 @@ export function MessageHub({
                 onRelay={handleRelayStable}
               />
             ))}
+            </div>
           </div>
 
           {showJumpLatest && (
