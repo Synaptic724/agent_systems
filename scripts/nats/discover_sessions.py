@@ -17,10 +17,16 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from typing import Any, Optional
 
 _TRANSCRIPT_CACHE_LOCK = threading.Lock()
 _TRANSCRIPT_CACHE: dict[tuple[str, int, int, int], list[dict[str, Any]]] = {}
+_CONTEXT_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_CLAUDE_PATH_CACHE: dict[str, Path] = {}
+_CLAUDE_META_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_EXE_CACHE_LOCK = threading.Lock()
+_EXE_CACHE: dict[str, tuple[float, Optional[str]]] = {}
 
 VERSION_SPLIT_RE = re.compile(r"(\d+)")
 
@@ -31,29 +37,41 @@ def _version_sort_key(path: Path) -> tuple[object, ...]:
 
 
 def find_agy_exe() -> Optional[str]:
-    """Locate ``agy.exe`` from PATH or default LocalAppData installation."""
+    """Locate ``agy.exe`` from PATH or default LocalAppData installation (TTL-cached)."""
+    now = time.monotonic()
+    with _EXE_CACHE_LOCK:
+        hit = _EXE_CACHE.get("agy")
+        if hit is not None and (now - hit[0]) < (60.0 if hit[1] else 10.0):
+            return hit[1]
     found = shutil.which("agy")
-    if found:
-        return found
-    candidate = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
-    return str(candidate) if candidate.exists() else None
+    if not found:
+        candidate = Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
+        found = str(candidate) if candidate.exists() else None
+    with _EXE_CACHE_LOCK:
+        _EXE_CACHE["agy"] = (now, found)
+    return found
 
 
 def find_claude_exe() -> Optional[str]:
-    """Locate standalone ``claude`` or newest bundled Claude Desktop ``claude.exe``."""
+    """Locate standalone ``claude`` or newest bundled Claude Desktop ``claude.exe`` (TTL-cached)."""
+    now = time.monotonic()
+    with _EXE_CACHE_LOCK:
+        hit = _EXE_CACHE.get("claude")
+        if hit is not None and (now - hit[0]) < (60.0 if hit[1] else 10.0):
+            return hit[1]
     found = shutil.which("claude")
-    if found:
-        return found
-    base = Path(os.environ.get("APPDATA", "")) / "Claude" / "claude-code"
-    if not base.exists():
-        return None
-    candidates = list(base.glob("*/*/claude.exe"))
-    if not candidates:
-        candidates = list(base.glob("*/claude.exe"))
-    if not candidates:
-        return None
-    candidates.sort(key=_version_sort_key, reverse=True)
-    return str(candidates[0])
+    if not found:
+        base = Path(os.environ.get("APPDATA", "")) / "Claude" / "claude-code"
+        if base.exists():
+            candidates = list(base.glob("*/*/claude.exe"))
+            if not candidates:
+                candidates = list(base.glob("*/claude.exe"))
+            if candidates:
+                candidates.sort(key=_version_sort_key, reverse=True)
+                found = str(candidates[0])
+    with _EXE_CACHE_LOCK:
+        _EXE_CACHE["claude"] = (now, found)
+    return found
 
 
 def _read_head_and_tail_lines(path: Path, head_bytes: int = 16384, tail_bytes: int = 98304) -> tuple[list[str], list[str]]:
@@ -216,21 +234,39 @@ def _parse_claude_session_meta(path: Path) -> dict[str, Any]:
 
 
 def discover_claude_sessions(limit: int = 50) -> list[dict[str, Any]]:
-    """Discover local Claude Code sessions sorted newest-first."""
+    """Discover local Claude Code sessions sorted newest-first using stat-keyed O(1) meta cache."""
     projects_dir = Path.home() / ".claude" / "projects"
     if not projects_dir.exists():
         return []
-    files = [
-        p for p in projects_dir.glob("*/*.jsonl")
-        if p.is_file() and not p.stem.startswith("agent-")
-    ]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    results: list[dict[str, Any]] = []
-    for p in files[: max(1, limit)]:
+    scored: list[tuple[float, int, int, Path]] = []
+    for p in projects_dir.glob("*/*.jsonl"):
+        if p.stem.startswith("agent-"):
+            continue
         try:
-            results.append(_parse_claude_session_meta(p))
+            st = p.stat()
         except OSError:
             continue
+        scored.append((st.st_mtime, st.st_mtime_ns, st.st_size, p))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    results: list[dict[str, Any]] = []
+    for _mtime, mtime_ns, size, p in scored[: max(1, limit)]:
+        sid = p.stem
+        ckey = (str(p), mtime_ns, size)
+        with _TRANSCRIPT_CACHE_LOCK:
+            _CLAUDE_PATH_CACHE[sid] = p
+            cached_meta = _CLAUDE_META_CACHE.get(ckey)
+        if cached_meta is not None:
+            results.append(dict(cached_meta))
+            continue
+        try:
+            meta = _parse_claude_session_meta(p)
+        except OSError:
+            continue
+        with _TRANSCRIPT_CACHE_LOCK:
+            if len(_CLAUDE_META_CACHE) >= 256:
+                _CLAUDE_META_CACHE.pop(next(iter(_CLAUDE_META_CACHE)))
+            _CLAUDE_META_CACHE[ckey] = meta
+        results.append(dict(meta))
     return results
 
 
@@ -544,11 +580,22 @@ def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]
 
 
 def _find_claude_transcript_path(session_id: str) -> Optional[Path]:
+    """Locate a Claude session transcript in O(1) via cache, falling back to project glob."""
+    with _TRANSCRIPT_CACHE_LOCK:
+        cached = _CLAUDE_PATH_CACHE.get(session_id)
+    if cached is not None and cached.is_file():
+        return cached
     projects_dir = Path.home() / ".claude" / "projects"
     if not projects_dir.exists():
         return None
-    matches = list(projects_dir.glob(f"*/{session_id}.jsonl"))
-    return matches[0] if matches else None
+    for match in projects_dir.glob(f"*/{session_id}.jsonl"):
+        if match.is_file():
+            with _TRANSCRIPT_CACHE_LOCK:
+                if len(_CLAUDE_PATH_CACHE) >= 512:
+                    _CLAUDE_PATH_CACHE.pop(next(iter(_CLAUDE_PATH_CACHE)))
+                _CLAUDE_PATH_CACHE[session_id] = match
+            return match
+    return None
 
 
 def read_claude_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
@@ -959,7 +1006,15 @@ def read_session_context(runtime: str, session_id: str) -> dict[str, Any]:
         )
         if not tpath.exists():
             return result
-        stat = tpath.stat()
+        try:
+            stat = tpath.stat()
+        except OSError:
+            return result
+        ckey = (str(tpath), stat.st_mtime_ns, stat.st_size)
+        with _TRANSCRIPT_CACHE_LOCK:
+            cached_ctx = _CONTEXT_CACHE.get(ckey)
+        if cached_ctx is not None:
+            return dict(cached_ctx)
         result["transcript_bytes"] = stat.st_size
         result["last_updated"] = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
         tail_lines = _read_matching_tail_lines(
@@ -1003,13 +1058,25 @@ def read_session_context(runtime: str, session_id: str) -> dict[str, Any]:
                     }
                 )
                 break
+        with _TRANSCRIPT_CACHE_LOCK:
+            if len(_CONTEXT_CACHE) >= 64:
+                _CONTEXT_CACHE.pop(next(iter(_CONTEXT_CACHE)))
+            _CONTEXT_CACHE[ckey] = dict(result)
         return result
 
     if runtime == "claude":
         tpath = _find_claude_transcript_path(session_id)
         if tpath is None or not tpath.exists():
             return result
-        stat = tpath.stat()
+        try:
+            stat = tpath.stat()
+        except OSError:
+            return result
+        ckey = (str(tpath), stat.st_mtime_ns, stat.st_size)
+        with _TRANSCRIPT_CACHE_LOCK:
+            cached_ctx = _CONTEXT_CACHE.get(ckey)
+        if cached_ctx is not None:
+            return dict(cached_ctx)
         result["transcript_bytes"] = stat.st_size
         result["last_updated"] = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
         tail_lines = _read_matching_tail_lines(
@@ -1065,6 +1132,10 @@ def read_session_context(runtime: str, session_id: str) -> dict[str, Any]:
                     }
                 )
                 break
+        with _TRANSCRIPT_CACHE_LOCK:
+            if len(_CONTEXT_CACHE) >= 64:
+                _CONTEXT_CACHE.pop(next(iter(_CONTEXT_CACHE)))
+            _CONTEXT_CACHE[ckey] = dict(result)
         return result
 
     return result

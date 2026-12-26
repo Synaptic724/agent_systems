@@ -143,7 +143,8 @@ export const api = {
       }
     ),
 
-  claudeAuthStatus: () => jsonFetch<ClaudeAuthStatus>("/api/auth/claude/status"),
+  claudeAuthStatus: (refresh = false) =>
+    jsonFetch<ClaudeAuthStatus>(`/api/auth/claude/status${refresh ? "?refresh=true" : ""}`),
 
   claudeAuthLogin: () =>
     jsonFetch<{ ok: boolean; launched?: boolean; message?: string }>("/api/auth/claude/login", {

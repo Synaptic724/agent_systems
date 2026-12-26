@@ -308,9 +308,9 @@ export function AgentWatch({
     }
   }, []);
 
-  const checkClaudeAuth = useCallback(async () => {
+  const checkClaudeAuth = useCallback(async (forceRefresh = false) => {
     try {
-      const res = await api.claudeAuthStatus();
+      const res = await api.claudeAuthStatus(forceRefresh);
       setClaudeAuth(res);
       if (res.loggedIn) setClaudeLoginMsg("");
     } catch {
@@ -345,17 +345,34 @@ export function AgentWatch({
     void loadSidebar();
   }, [loadSidebar, refreshTick]);
 
+  const boundSessionById = useMemo(() => {
+    const m = new Map<string, BoundSession>();
+    for (const s of sessions) m.set(s.session_id, s);
+    return m;
+  }, [sessions]);
+
+  const groupById = useMemo(() => {
+    const m = new Map<string, UiGroup>();
+    for (const g of groups) m.set(g.group_id, g);
+    return m;
+  }, [groups]);
+
+  const boundSessionByIdRef = useRef<Map<string, BoundSession>>(boundSessionById);
+  useEffect(() => {
+    boundSessionByIdRef.current = boundSessionById;
+  }, [boundSessionById]);
+
   const selectedSession = useMemo(
-    () => sessions.find((s) => s.session_id === selectedId) || null,
-    [sessions, selectedId]
+    () => (selectedId ? boundSessionById.get(selectedId) || null : null),
+    [boundSessionById, selectedId]
   );
 
   const splitSession = useMemo(
     () =>
       splitSessionId && splitSessionId !== selectedId
-        ? sessions.find((s) => s.session_id === splitSessionId) || null
+        ? boundSessionById.get(splitSessionId) || null
         : null,
-    [sessions, splitSessionId, selectedId]
+    [boundSessionById, splitSessionId, selectedId]
   );
 
   const orderedGroups = useMemo(() => {
@@ -390,9 +407,29 @@ export function AgentWatch({
     [sessionSort]
   );
 
+  // Pre-sort & pre-bucket sessions into O(1) Map<group_id, BoundSession[]> (eliminates O(G*S) per render)
+  const { sessionsByGroup, ungrouped, sortedAllSessions } = useMemo(() => {
+    const sorted = sortSessionList(sessions);
+    const byGroup = new Map<string, BoundSession[]>();
+    const orphan: BoundSession[] = [];
+    for (const s of sorted) {
+      if (s.group_id && groupById.has(s.group_id)) {
+        let bucket = byGroup.get(s.group_id);
+        if (!bucket) {
+          bucket = [];
+          byGroup.set(s.group_id, bucket);
+        }
+        bucket.push(s);
+      } else {
+        orphan.push(s);
+      }
+    }
+    return { sessionsByGroup: byGroup, ungrouped: orphan, sortedAllSessions: sorted };
+  }, [sessions, groupById, sortSessionList]);
+
   const notesGroup = useMemo(
-    () => (notesGroupId ? groups.find((g) => g.group_id === notesGroupId) || null : null),
-    [groups, notesGroupId]
+    () => (notesGroupId ? groupById.get(notesGroupId) || null : null),
+    [groupById, notesGroupId]
   );
 
   // Load pins & live context symmetrically for BOTH primary AND split panes
@@ -715,7 +752,7 @@ export function AgentWatch({
                 return { ...prev, [activeSid]: list };
               });
               if (!ev.stopped && chatSettingsRef.current.notificationsEnabled) {
-                const meta = sessionsRef.current.find((s) => s.session_id === activeSid);
+                const meta = boundSessionByIdRef.current.get(activeSid);
                 const title = `${meta?.runtime === "claude" ? "Claude" : "Antigravity"} (${meta?.label || activeSid.slice(0, 8)}) finished`;
                 sendDesktopNotification(title, ev.text || "Turn completed.", true);
               }
@@ -881,7 +918,7 @@ export function AgentWatch({
   };
 
   const handleSubmitOrQueueFor = (sid: string) => {
-    const meta = sessionsRef.current.find((s) => s.session_id === sid);
+    const meta = boundSessionByIdRef.current.get(sid);
     if (!meta) return;
     const text = (draftsBySession[sid] || "").trim();
     const atts = attachmentsBySession[sid] || [];
@@ -902,7 +939,7 @@ export function AgentWatch({
   };
 
   const handleSendMacroNowFor = (sid: string, macroText: string) => {
-    const meta = sessionsRef.current.find((s) => s.session_id === sid);
+    const meta = boundSessionByIdRef.current.get(sid);
     const text = macroText.trim();
     if (!meta || !text) return;
     if (meta.desired_state === "stopped") {
@@ -956,7 +993,7 @@ export function AgentWatch({
 
   const executeSteer = async (sid: string, text: string, atts: AttachmentItem[]) => {
     if (!text && atts.length === 0) return;
-    const sessionMeta = sessionsRef.current.find((s) => s.session_id === sid);
+    const sessionMeta = boundSessionByIdRef.current.get(sid);
     if (sessionMeta?.desired_state === "stopped") {
       setSessionError(sid, "Session is paused. Click Resume first.");
       return;
@@ -1155,12 +1192,22 @@ export function AgentWatch({
     }
   };
 
+  const bindSelectedSet = useMemo(() => new Set(bindSelectedKeys), [bindSelectedKeys]);
+
+  const discoveredByKey = useMemo(() => {
+    const m = new Map<string, DiscoveredSession>();
+    for (const item of discovered) {
+      m.set(`${item.runtime}:${item.session_id}`, item);
+    }
+    return m;
+  }, [discovered]);
+
   const toggleDiscoverSelection = (d: DiscoveredSession) => {
     const key = `${d.runtime}:${d.session_id}`;
     setBindSelectedKeys((prev) => {
       const next = prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key];
       if (next.length === 1) {
-        const only = discovered.find((item) => `${item.runtime}:${item.session_id}` === next[0]);
+        const only = discoveredByKey.get(next[0]);
         if (only) {
           setBindSessionId(only.session_id);
           setBindRuntime(only.runtime);
@@ -1181,7 +1228,7 @@ export function AgentWatch({
     if (bindSubmitting) return;
     if (bindTab === "discover") {
       const picked = discovered.filter((d) =>
-        bindSelectedKeys.includes(`${d.runtime}:${d.session_id}`)
+        bindSelectedSet.has(`${d.runtime}:${d.session_id}`)
       );
       if (picked.length === 0) {
         setGlobalError("Select at least one discovered session to bind.");
@@ -1339,7 +1386,7 @@ export function AgentWatch({
     setDraggingSessionId("");
     setDropGroupId("");
     if (!sid) return;
-    const targetSession = sessions.find((s) => s.session_id === sid);
+    const targetSession = boundSessionById.get(sid);
     if (!targetSession || targetSession.group_id === targetGroupId) return;
     try {
       await api.patchSession(sid, { group_id: targetGroupId });
@@ -1350,17 +1397,11 @@ export function AgentWatch({
   };
 
   const handleSplitGroup = (groupId: string) => {
-    const members = sessions.filter((s) => s.group_id === groupId);
+    const members = sessionsByGroup.get(groupId) || [];
     if (members.length < 2) return;
     setSelectedId(members[0].session_id);
     setSplitSessionId(members[1].session_id);
   };
-
-  const boundSessionById = useMemo(() => {
-    const m = new Map<string, BoundSession>();
-    for (const s of sessions) m.set(s.session_id, s);
-    return m;
-  }, [sessions]);
 
   const groupNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -1400,10 +1441,6 @@ export function AgentWatch({
       );
     });
   }, [discovered, discoverFilter, discoverRuntimeFilter, hideBoundDiscovered, boundSessionById]);
-
-  const ungrouped = sessions.filter(
-    (s) => !s.group_id || !groups.some((g) => g.group_id === s.group_id)
-  );
 
   const renderChatPane = (session: BoundSession, isSplitPane: boolean) => {
     const sid = session.session_id;
@@ -1479,7 +1516,7 @@ export function AgentWatch({
         }}
         onUpdateChatSettings={onChatSettingsChange}
         onClaudeLogin={() => void handleClaudeLogin()}
-        onRecheckClaudeAuth={() => void checkClaudeAuth()}
+        onRecheckClaudeAuth={() => void checkClaudeAuth(true)}
         onSetError={(msg) => setSessionError(sid, msg)}
       />
     );
@@ -1557,7 +1594,7 @@ export function AgentWatch({
 
           <div className="sidebar-body">
             {orderedGroups.map((g) => {
-              const members = sortSessionList(sessions.filter((s) => s.group_id === g.group_id));
+              const members = sessionsByGroup.get(g.group_id) || [];
               const isCollapsed = Boolean(collapsed[g.group_id]);
               const isDropTarget = dropGroupId === g.group_id;
               return (
@@ -1746,7 +1783,7 @@ export function AgentWatch({
                     <span className="group-count">{ungrouped.length}</span>
                   </div>
                 </div>
-                {sortSessionList(ungrouped).map((s) => {
+                {ungrouped.map((s) => {
                   const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
                   return (
                     <div
@@ -1844,7 +1881,7 @@ export function AgentWatch({
           <div className="rail-sep" />
 
           <div className="rail-icons-stack">
-            {sortSessionList(sessions).map((s) => {
+            {sortedAllSessions.map((s) => {
               const sBusy = Boolean(streamingBySession[s.session_id] || s.busy);
               const initial =
                 (s.label || s.discovered_title || s.runtime).trim()[0]?.toUpperCase() || "S";
@@ -2308,7 +2345,7 @@ export function AgentWatch({
                   <div className="discovered-list">
                     {filteredDiscovered.map((d) => {
                       const key = `${d.runtime}:${d.session_id}`;
-                      const isChecked = bindSelectedKeys.includes(key);
+                      const isChecked = bindSelectedSet.has(key);
                       const existingBound = boundSessionById.get(d.session_id);
                       const boundGroupLabel = existingBound?.group_id
                         ? groupNameById.get(existingBound.group_id) || existingBound.group_id

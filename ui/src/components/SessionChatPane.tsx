@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
   ArrowDown,
@@ -197,6 +197,156 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+interface TurnCardProps {
+  turn: TranscriptTurn;
+  turnKey: string;
+  runtime: BoundSession["runtime"];
+  cwd: string;
+  isCollapsed: boolean;
+  isPinned: boolean;
+  isCopied: boolean;
+  searchMatch: boolean;
+  showDollarCost: boolean;
+  relTime: string;
+  onExpand: (key: string) => void;
+  onToggleCollapse: (key: string, currentCollapsed: boolean) => void;
+  onTogglePin: (key: string, turn: TranscriptTurn) => void;
+  onCopy: (key: string, text: string) => void;
+  onQuote: (text: string) => void;
+}
+
+const TurnCard = React.memo(function TurnCard({
+  turn: t,
+  turnKey,
+  runtime,
+  cwd,
+  isCollapsed,
+  isPinned,
+  isCopied,
+  searchMatch,
+  showDollarCost,
+  relTime,
+  onExpand,
+  onToggleCollapse,
+  onTogglePin,
+  onCopy,
+  onQuote,
+}: TurnCardProps) {
+  const previewLine = isCollapsed
+    ? (t.text || (t.tools.length > 0 ? t.tools.join(", ") : "(screenshot)"))
+        .replace(/\s+/g, " ")
+        .trim()
+    : "";
+  const statsText = t.role === "assistant" ? formatTurnStats(t.stats, showDollarCost) : "";
+
+  return (
+    <div
+      className={`turn-card ${t.role} rt-${runtime} ${t.error ? "error" : ""} ${
+        isCollapsed ? "collapsed" : ""
+      } ${searchMatch ? "search-match" : ""}`}
+      onClick={isCollapsed ? () => onExpand(turnKey) : undefined}
+    >
+      <div className="turn-header">
+        <span className="turn-role">
+          <button
+            className="turn-action-btn"
+            style={{ padding: "1px 3px" }}
+            title={isCollapsed ? "Expand message" : "Collapse message"}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse(turnKey, isCollapsed);
+            }}
+          >
+            {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          </button>
+          {t.role === "user" ? "You" : runtime === "claude" ? "Claude" : "Antigravity"}
+          {t.streaming && <span className="badge badge-state-busy">streaming</span>}
+          {statsText && !t.streaming && <span className="stats-pill">{statsText}</span>}
+          {isCollapsed && t.tools.length > 0 && (
+            <span className="tool-pill">{t.tools.length} tools</span>
+          )}
+        </span>
+
+        <div className="turn-meta-right">
+          <div className="turn-actions">
+            {t.text && (
+              <>
+                <button
+                  className={`turn-action-btn ${isPinned ? "pinned" : ""}`}
+                  title={isPinned ? "Unpin message" : "Star / Pin message"}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onTogglePin(turnKey, t);
+                  }}
+                >
+                  <Star size={11} fill={isPinned ? "currentColor" : "none"} />
+                </button>
+                <button
+                  className="turn-action-btn"
+                  title="Copy message"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onCopy(turnKey, t.text);
+                  }}
+                >
+                  {isCopied ? <Check size={11} /> : <Copy size={11} />}
+                  <span>{isCopied ? "Copied" : "Copy"}</span>
+                </button>
+                <button
+                  className="turn-action-btn"
+                  title="Quote into composer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onQuote(t.text);
+                  }}
+                >
+                  <Quote size={11} />
+                  <span>Quote</span>
+                </button>
+              </>
+            )}
+          </div>
+          {t.timestamp && (
+            <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }} title={t.timestamp}>
+              {relTime}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {isCollapsed ? (
+        <div className="turn-collapsed-preview">{previewLine}</div>
+      ) : (
+        <>
+          {t.tools.length > 0 && (
+            <div className="tool-pills">
+              {t.tools.map((tool) => (
+                <span key={tool} className="tool-pill">
+                  {tool}
+                </span>
+              ))}
+            </div>
+          )}
+          {t.attachments && t.attachments.length > 0 && (
+            <div className="turn-attachments">
+              {t.attachments.map((att, aIdx) => (
+                <a key={aIdx} href={att.url} target="_blank" rel="noreferrer">
+                  <img
+                    className="turn-attachment-img"
+                    src={att.url}
+                    alt={att.name || "screenshot"}
+                  />
+                </a>
+              ))}
+            </div>
+          )}
+          {t.text && <MarkdownBody text={t.text} baseCwd={cwd} />}
+        </>
+      )}
+    </div>
+  );
+});
+
 export function SessionChatPane({
   session,
   isSplitPane = false,
@@ -384,23 +534,51 @@ export function SessionChatPane({
     window.setTimeout(() => setCopiedId(false), 1200);
   };
 
-  const copyTurnText = (key: string, text: string) => {
+  const copyTurnText = useCallback((key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedTurnKey(key);
     window.setTimeout(() => setCopiedTurnKey((cur) => (cur === key ? "" : cur)), 1300);
-  };
+  }, []);
 
-  const quoteTurnToComposer = (text: string) => {
+  const draftRef = useRef(draft);
+  useEffect(() => {
+    draftRef.current = draft;
+  }, [draft]);
+
+  const onDraftChangeRef = useRef(onDraftChange);
+  useEffect(() => {
+    onDraftChangeRef.current = onDraftChange;
+  }, [onDraftChange]);
+
+  const onTogglePinRef = useRef(onTogglePin);
+  useEffect(() => {
+    onTogglePinRef.current = onTogglePin;
+  }, [onTogglePin]);
+
+  const quoteTurnToComposer = useCallback((text: string) => {
     const excerpt = text
       .trim()
       .split("\n")
       .slice(0, 4)
       .map((l) => `> ${l}`)
       .join("\n");
-    const next = draft.trim() ? `${draft.trim()}\n\n${excerpt}\n\n` : `${excerpt}\n\n`;
-    onDraftChange(next);
+    const cur = draftRef.current;
+    const next = cur.trim() ? `${cur.trim()}\n\n${excerpt}\n\n` : `${excerpt}\n\n`;
+    onDraftChangeRef.current(next);
     window.setTimeout(() => composerTextareaRef.current?.focus(), 0);
-  };
+  }, []);
+
+  const handleExpandTurn = useCallback((key: string) => {
+    setCollapsedTurns((prev) => ({ ...prev, [key]: false }));
+  }, []);
+
+  const handleToggleCollapseTurn = useCallback((key: string, currentCollapsed: boolean) => {
+    setCollapsedTurns((prev) => ({ ...prev, [key]: !currentCollapsed }));
+  }, []);
+
+  const handleTogglePinTurn = useCallback((key: string, turn: TranscriptTurn) => {
+    void onTogglePinRef.current(key, turn);
+  }, []);
 
   const uploadFiles = async (files: FileList | File[]) => {
     const imgFiles = Array.from(files).filter((f) => f.type.startsWith("image/"));
@@ -592,9 +770,13 @@ export function SessionChatPane({
     }
   };
 
-  const activeGrp = orderedGroups.find(
-    (g) => g.group_id === (session.group_id || "default")
-  );
+  const groupById = useMemo(() => {
+    const m = new Map<string, UiGroup>();
+    for (const g of orderedGroups) m.set(g.group_id, g);
+    return m;
+  }, [orderedGroups]);
+
+  const activeGrp = groupById.get(session.group_id || "default");
   const isPaused = session.desired_state === "stopped";
 
   const providerLabel = ctx?.provider || (session.runtime === "claude" ? "Claude" : "Gemini");
@@ -1124,135 +1306,26 @@ export function SessionChatPane({
             </div>
           )}
 
-          {displayedTurns.map(({ turn: t, key, isCollapsed }) => {
-            const previewLine = (
-              t.text || (t.tools.length > 0 ? t.tools.join(", ") : "(screenshot)")
-            )
-              .replace(/\s+/g, " ")
-              .trim();
-            const relTime = formatRelativeAge(t.timestamp, nowMs);
-            const statsText =
-              t.role === "assistant" ? formatTurnStats(t.stats, billingMode === "api") : "";
-            const isPinned = Boolean(pinMapByKey[key]);
-            return (
-              <div
-                key={key}
-                className={`turn-card ${t.role} rt-${session.runtime} ${t.error ? "error" : ""} ${
-                  isCollapsed ? "collapsed" : ""
-                } ${searchLower ? "search-match" : ""}`}
-                onClick={
-                  isCollapsed
-                    ? () => setCollapsedTurns((prev) => ({ ...prev, [key]: false }))
-                    : undefined
-                }
-              >
-                <div className="turn-header">
-                  <span className="turn-role">
-                    <button
-                      className="turn-action-btn"
-                      style={{ padding: "1px 3px" }}
-                      title={isCollapsed ? "Expand message" : "Collapse message"}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setCollapsedTurns((prev) => ({ ...prev, [key]: !isCollapsed }));
-                      }}
-                    >
-                      {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                    </button>
-                    {t.role === "user"
-                      ? "You"
-                      : session.runtime === "claude"
-                      ? "Claude"
-                      : "Antigravity"}
-                    {t.streaming && <span className="badge badge-state-busy">streaming</span>}
-                    {statsText && !t.streaming && <span className="stats-pill">{statsText}</span>}
-                    {isCollapsed && t.tools.length > 0 && (
-                      <span className="tool-pill">{t.tools.length} tools</span>
-                    )}
-                  </span>
-
-                  <div className="turn-meta-right">
-                    <div className="turn-actions">
-                      {t.text && (
-                        <>
-                          <button
-                            className={`turn-action-btn ${isPinned ? "pinned" : ""}`}
-                            title={isPinned ? "Unpin message" : "Star / Pin message"}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void onTogglePin(key, t);
-                            }}
-                          >
-                            <Star size={11} fill={isPinned ? "currentColor" : "none"} />
-                          </button>
-                          <button
-                            className="turn-action-btn"
-                            title="Copy message"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              copyTurnText(key, t.text);
-                            }}
-                          >
-                            {copiedTurnKey === key ? <Check size={11} /> : <Copy size={11} />}
-                            <span>{copiedTurnKey === key ? "Copied" : "Copy"}</span>
-                          </button>
-                          <button
-                            className="turn-action-btn"
-                            title="Quote into composer"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              quoteTurnToComposer(t.text);
-                            }}
-                          >
-                            <Quote size={11} />
-                            <span>Quote</span>
-                          </button>
-                        </>
-                      )}
-                    </div>
-                    {t.timestamp && (
-                      <span
-                        style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
-                        title={t.timestamp}
-                      >
-                        {relTime}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {isCollapsed ? (
-                  <div className="turn-collapsed-preview">{previewLine}</div>
-                ) : (
-                  <>
-                    {t.tools.length > 0 && (
-                      <div className="tool-pills">
-                        {t.tools.map((tool) => (
-                          <span key={tool} className="tool-pill">
-                            {tool}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    {t.attachments && t.attachments.length > 0 && (
-                      <div className="turn-attachments">
-                        {t.attachments.map((att, aIdx) => (
-                          <a key={aIdx} href={att.url} target="_blank" rel="noreferrer">
-                            <img
-                              className="turn-attachment-img"
-                              src={att.url}
-                              alt={att.name || "screenshot"}
-                            />
-                          </a>
-                        ))}
-                      </div>
-                    )}
-                    {t.text && <MarkdownBody text={t.text} baseCwd={session.cwd} />}
-                  </>
-                )}
-              </div>
-            );
-          })}
+          {displayedTurns.map(({ turn: t, key, isCollapsed }) => (
+            <TurnCard
+              key={key}
+              turn={t}
+              turnKey={key}
+              runtime={session.runtime}
+              cwd={session.cwd}
+              isCollapsed={isCollapsed}
+              isPinned={Boolean(pinMapByKey[key])}
+              isCopied={copiedTurnKey === key}
+              searchMatch={Boolean(searchLower)}
+              showDollarCost={billingMode === "api"}
+              relTime={formatRelativeAge(t.timestamp, nowMs)}
+              onExpand={handleExpandTurn}
+              onToggleCollapse={handleToggleCollapseTurn}
+              onTogglePin={handleTogglePinTurn}
+              onCopy={copyTurnText}
+              onQuote={quoteTurnToComposer}
+            />
+          ))}
         </div>
 
         {showJumpLatest && (

@@ -19,7 +19,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import json
 import os
-from typing import Any, Optional
+import queue
+import threading
+import time
+from typing import Any, Callable, Optional
 
 import pg8000.dbapi as _pg8000_dbapi
 
@@ -81,25 +84,42 @@ class _Pg8000DictCursor:
 
 
 class _Pg8000CompatConn:
-    """Context-managed ``pg8000.dbapi`` connection with commit/rollback and dict cursors."""
+    """Context-managed ``pg8000.dbapi`` connection with optional pool return on exit."""
 
-    def __init__(self, raw_conn: Any) -> None:
+    def __init__(
+        self,
+        raw_conn: Any,
+        release_cb: Optional[Callable[[Any, bool], None]] = None,
+    ) -> None:
         self._conn = raw_conn
+        self._release_cb = release_cb
+        self._broken = False
 
     def __enter__(self) -> _Pg8000CompatConn:
         return self
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        healthy = not self._broken
         try:
             if exc_type is None:
                 self._conn.commit()
             else:
-                self._conn.rollback()
+                if isinstance(exc, (OSError, _pg8000_dbapi.InterfaceError)):
+                    healthy = False
+                try:
+                    self._conn.rollback()
+                except Exception:
+                    healthy = False
+        except Exception:
+            healthy = False
         finally:
-            try:
-                self._conn.close()
-            except Exception:
-                pass
+            if self._release_cb is not None:
+                self._release_cb(self._conn, healthy)
+            else:
+                try:
+                    self._conn.close()
+                except Exception:
+                    pass
 
     def cursor(self) -> _Pg8000DictCursor:
         return _Pg8000DictCursor(self._conn.cursor())
@@ -112,7 +132,12 @@ class _Pg8000CompatConn:
         self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        if self._release_cb is not None:
+            cb = self._release_cb
+            self._release_cb = None
+            cb(self._conn, False)
+        else:
+            self._conn.close()
 
 DEFAULT_ACTIVE_MINUTES = 15
 
@@ -186,6 +211,12 @@ CREATE INDEX IF NOT EXISTS idx_agent_messages_thread
 CREATE INDEX IF NOT EXISTS idx_agent_messages_created
     ON agent_messages (created_at DESC);
 
+CREATE INDEX IF NOT EXISTS idx_agent_messages_sender_created
+    ON agent_messages (sender, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_room_members_agent
+    ON room_members (agent_id, room_id);
+
 INSERT INTO rooms (room_id, description, is_private, created_by)
 VALUES ('general', 'Default shared pub/sub room for all active agents.', FALSE, 'system')
 ON CONFLICT (room_id) DO NOTHING;
@@ -256,6 +287,9 @@ CREATE TABLE IF NOT EXISTS agent_command.group_notes (
 
 CREATE INDEX IF NOT EXISTS idx_agent_command_turns_session
     ON agent_command.turns (session_id, created_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_agent_command_turns_session_desc
+    ON agent_command.turns (session_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS agent_command.preferences (
     key TEXT PRIMARY KEY,
@@ -356,14 +390,26 @@ def _format_row(row: dict[str, object]) -> dict[str, object]:
 
 
 class PgMessageStore:
-    """Stateless-per-call PostgreSQL repository for agents, rooms, and messages."""
+    """Thread-safe pooled PostgreSQL repository for agents, rooms, and messages.
 
-    def __init__(self, config: Optional[PgConfig] = None) -> None:
+    Reuses warm ``pg8000`` TCP connections via a bounded LIFO pool so routine
+    queries avoid repeating pure-Python SCRAM-SHA-256 authentication on every
+    call. Safe across free-threaded Python 3.14t worker threads; call ``close()``
+    on process shutdown to release pooled sockets deterministically.
+    """
+
+    _IDLE_PING_SECONDS = 45.0
+
+    def __init__(self, config: Optional[PgConfig] = None, *, pool_size: int = 12) -> None:
         self.config = config or PgConfig.from_env()
+        self._pool_size = max(1, int(pool_size))
+        self._pool: queue.LifoQueue[tuple[Any, float]] = queue.LifoQueue(maxsize=self._pool_size)
+        self._closed = False
+        self._state_lock = threading.Lock()
 
-    def _connect(self) -> _Pg8000CompatConn:
+    def _open_raw_connection(self) -> Any:
         password = creds.get_postgres_password()
-        raw = _pg8000_dbapi.connect(
+        return _pg8000_dbapi.connect(
             host=self.config.host,
             port=self.config.port,
             database=self.config.dbname,
@@ -371,7 +417,54 @@ class PgMessageStore:
             password=password,
             timeout=self.config.connect_timeout,
         )
-        return _Pg8000CompatConn(raw)
+
+    @staticmethod
+    def _close_raw_quietly(raw_conn: Any) -> None:
+        try:
+            raw_conn.close()
+        except Exception:
+            pass
+
+    def _release_raw(self, raw_conn: Any, healthy: bool) -> None:
+        if not healthy or self._closed:
+            self._close_raw_quietly(raw_conn)
+            return
+        try:
+            self._pool.put_nowait((raw_conn, time.monotonic()))
+        except queue.Full:
+            self._close_raw_quietly(raw_conn)
+
+    def _connect(self) -> _Pg8000CompatConn:
+        now = time.monotonic()
+        while not self._closed:
+            try:
+                raw, last_used = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            if (now - last_used) >= self._IDLE_PING_SECONDS:
+                try:
+                    cur = raw.cursor()
+                    cur.execute("SELECT 1")
+                    cur.fetchone()
+                    cur.close()
+                    raw.commit()
+                except Exception:
+                    self._close_raw_quietly(raw)
+                    continue
+            return _Pg8000CompatConn(raw, release_cb=self._release_raw)
+        raw = self._open_raw_connection()
+        return _Pg8000CompatConn(raw, release_cb=None if self._closed else self._release_raw)
+
+    def close(self) -> None:
+        """Deterministically close all idle pooled connections (idempotent)."""
+        with self._state_lock:
+            self._closed = True
+        while True:
+            try:
+                raw, _ = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            self._close_raw_quietly(raw)
 
     def ensure_schema(self) -> None:
         """Idempotently create/migrate all tables, indexes, and the #general room."""
@@ -380,14 +473,13 @@ class PgMessageStore:
                 cur.execute(SCHEMA_SQL)
 
     def health(self) -> dict[str, object]:
-        """Verify PostgreSQL connectivity and return summary counts."""
+        """Verify PostgreSQL connectivity and return summary counts in one round-trip."""
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute("SELECT current_database() AS db")
-                meta = cur.fetchone() or {}
                 cur.execute(
                     """
                     SELECT
+                        current_database() AS db,
                         (SELECT count(*) FROM agents) AS agents_total,
                         (SELECT count(*) FROM agents WHERE last_seen_at >= now() - interval '15 minutes') AS agents_active_15m,
                         (SELECT count(*) FROM rooms) AS rooms_total,
@@ -401,7 +493,7 @@ class PgMessageStore:
             "connected": True,
             "host": self.config.host,
             "port": self.config.port,
-            "database": meta.get("db"),
+            "database": counts.get("db"),
             "agents_total": counts.get("agents_total", 0),
             "agents_active_15m": counts.get("agents_active_15m", 0),
             "rooms_total": counts.get("rooms_total", 0),

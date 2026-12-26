@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import {
   ArrowDown,
@@ -134,6 +134,145 @@ function senderAccentClass(sender: string): string {
   }
   return "";
 }
+
+interface HubMessageCardProps {
+  msg: HubMessage;
+  msgKey: string;
+  isCollapsed: boolean;
+  isPinned: boolean;
+  isCopied: boolean;
+  searchMatch: boolean;
+  relTime: string;
+  onExpand: (key: string) => void;
+  onToggleCollapse: (key: string, currentCollapsed: boolean) => void;
+  onTogglePin: (msg: HubMessage) => void;
+  onCopy: (key: string, text: string) => void;
+  onQuote: (msg: HubMessage) => void;
+  onRelay: (msg: HubMessage) => void;
+}
+
+const HubMessageCard = React.memo(function HubMessageCard({
+  msg: m,
+  msgKey,
+  isCollapsed,
+  isPinned,
+  isCopied,
+  searchMatch,
+  relTime,
+  onExpand,
+  onToggleCollapse,
+  onTogglePin,
+  onCopy,
+  onQuote,
+  onRelay,
+}: HubMessageCardProps) {
+  const { cleanText, imageUrls } = useMemo(() => extractInlineImageUrls(m.body), [m.body]);
+  const previewLine = isCollapsed ? (cleanText || "(screenshot)").replace(/\s+/g, " ").trim() : "";
+  const accentCls = senderAccentClass(m.sender);
+
+  return (
+    <div
+      className={`hub-msg-card turn-card ${accentCls} ${isCollapsed ? "collapsed" : ""} ${
+        searchMatch ? "search-match" : ""
+      }`}
+      onClick={isCollapsed ? () => onExpand(msgKey) : undefined}
+    >
+      <div className="turn-header">
+        <div className="turn-role">
+          <button
+            className="turn-action-btn"
+            style={{ padding: "1px 3px" }}
+            title={isCollapsed ? "Expand message" : "Collapse message"}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse(msgKey, isCollapsed);
+            }}
+          >
+            {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+          </button>
+          <span>{m.sender}</span>
+          {m.scope === "room" ? (
+            <span className="badge badge-room">#{m.room_id}</span>
+          ) : m.scope === "dm" ? (
+            <span className="badge badge-dm">→ {m.recipient}</span>
+          ) : (
+            <span className="badge badge-dm">event:{m.topic}</span>
+          )}
+          {m.kind && m.kind !== "note" && <span className="tool-pill">{m.kind}</span>}
+        </div>
+
+        <div className="turn-meta-right">
+          <div className="turn-actions">
+            <button
+              className={`turn-action-btn ${isPinned ? "pinned" : ""}`}
+              title={isPinned ? "Unpin message" : "Star / Pin message"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onTogglePin(m);
+              }}
+            >
+              <Star size={11} fill={isPinned ? "currentColor" : "none"} />
+            </button>
+            <button
+              className="turn-action-btn"
+              title="Copy message"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCopy(msgKey, m.body);
+              }}
+            >
+              {isCopied ? <Check size={11} /> : <Copy size={11} />}
+              <span>{isCopied ? "Copied" : "Copy"}</span>
+            </button>
+            <button
+              className="turn-action-btn"
+              title="Quote & @mention into composer"
+              onClick={(e) => {
+                e.stopPropagation();
+                onQuote(m);
+              }}
+            >
+              <Quote size={11} />
+              <span>Quote</span>
+            </button>
+            <button
+              className="turn-action-btn"
+              title="Relay this message straight into an AgentWatch session"
+              onClick={(e) => {
+                e.stopPropagation();
+                onRelay(m);
+              }}
+            >
+              <CornerUpRight size={11} />
+              <span>Relay</span>
+            </button>
+          </div>
+          <span style={{ fontFamily: "var(--font-mono)", fontSize: 11 }} title={m.created_at}>
+            {m.stream_seq != null ? `#${m.stream_seq} · ` : ""}
+            {relTime}
+          </span>
+        </div>
+      </div>
+
+      {isCollapsed ? (
+        <div className="turn-collapsed-preview">{previewLine}</div>
+      ) : (
+        <>
+          {imageUrls.length > 0 && (
+            <div className="turn-attachments">
+              {imageUrls.map((url, idx) => (
+                <a key={url + idx} href={url} target="_blank" rel="noreferrer">
+                  <img className="turn-attachment-img" src={url} alt="screenshot" />
+                </a>
+              ))}
+            </div>
+          )}
+          {cleanText && <MarkdownBody text={cleanText} />}
+        </>
+      )}
+    </div>
+  );
+});
 
 export function MessageHub({
   refreshTick,
@@ -586,13 +725,13 @@ export function MessageHub({
     onRelayToSession?.(sid, text);
   };
 
-  const copyText = (key: string, text: string) => {
+  const copyText = useCallback((key: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedKey(key);
     window.setTimeout(() => setCopiedKey((cur) => (cur === key ? "" : cur)), 1300);
-  };
+  }, []);
 
-  const quoteMessage = (m: HubMessage) => {
+  const quoteMessage = useCallback((m: HubMessage) => {
     const excerpt = m.body
       .trim()
       .split("\n")
@@ -602,7 +741,26 @@ export function MessageHub({
     const prefix = `@${m.sender}\n${excerpt}\n\n`;
     setBody((prev) => (prev.trim() ? `${prev.trim()}\n\n${prefix}` : prefix));
     window.setTimeout(() => composerTextareaRef.current?.focus(), 0);
-  };
+  }, []);
+
+  const handleExpandMsg = useCallback((key: string) => {
+    setCollapsedMsgs((prev) => ({ ...prev, [key]: false }));
+  }, []);
+
+  const handleToggleCollapseMsg = useCallback((key: string, currentCollapsed: boolean) => {
+    setCollapsedMsgs((prev) => ({ ...prev, [key]: !currentCollapsed }));
+  }, []);
+
+  const togglePinMsgRef = useRef<(m: HubMessage) => Promise<void>>(async () => {});
+  const openRelayRef = useRef<(m: HubMessage) => Promise<void>>(async () => {});
+
+  const handleTogglePinStable = useCallback((m: HubMessage) => {
+    void togglePinMsgRef.current(m);
+  }, []);
+
+  const handleRelayStable = useCallback((m: HubMessage) => {
+    void openRelayRef.current(m);
+  }, []);
 
   const insertMention = (agentId: string) => {
     setComposerPopover("none");
@@ -638,6 +796,9 @@ export function MessageHub({
       setError(e instanceof Error ? e.message : String(e));
     }
   };
+
+  togglePinMsgRef.current = togglePinMessage;
+  openRelayRef.current = openRelayModal;
 
   const { visibleMessages, hiddenCount, autoCollapsedCount, clientIgnoredCount, inScopeTotal } =
     useMemo(() => {
@@ -1239,126 +1400,24 @@ export function MessageHub({
               </div>
             )}
 
-            {displayedMessages.map(({ msg: m, key, isCollapsed }) => {
-              const isPinned = Boolean(pinMapByKey[key]);
-              const relTime = formatRelativeAge(m.created_at, nowMs);
-              const { cleanText, imageUrls } = extractInlineImageUrls(m.body);
-              const previewLine = (cleanText || "(screenshot)").replace(/\s+/g, " ").trim();
-              const accentCls = senderAccentClass(m.sender);
-
-              return (
-                <div
-                  key={key}
-                  className={`hub-msg-card turn-card ${accentCls} ${
-                    isCollapsed ? "collapsed" : ""
-                  } ${searchLower ? "search-match" : ""}`}
-                  onClick={
-                    isCollapsed
-                      ? () => setCollapsedMsgs((prev) => ({ ...prev, [key]: false }))
-                      : undefined
-                  }
-                >
-                  <div className="turn-header">
-                    <div className="turn-role">
-                      <button
-                        className="turn-action-btn"
-                        style={{ padding: "1px 3px" }}
-                        title={isCollapsed ? "Expand message" : "Collapse message"}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setCollapsedMsgs((prev) => ({ ...prev, [key]: !isCollapsed }));
-                        }}
-                      >
-                        {isCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
-                      </button>
-                      <span>{m.sender}</span>
-                      {m.scope === "room" ? (
-                        <span className="badge badge-room">#{m.room_id}</span>
-                      ) : m.scope === "dm" ? (
-                        <span className="badge badge-dm">→ {m.recipient}</span>
-                      ) : (
-                        <span className="badge badge-dm">event:{m.topic}</span>
-                      )}
-                      {m.kind && m.kind !== "note" && (
-                        <span className="tool-pill">{m.kind}</span>
-                      )}
-                    </div>
-
-                    <div className="turn-meta-right">
-                      <div className="turn-actions">
-                        <button
-                          className={`turn-action-btn ${isPinned ? "pinned" : ""}`}
-                          title={isPinned ? "Unpin message" : "Star / Pin message"}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void togglePinMessage(m);
-                          }}
-                        >
-                          <Star size={11} fill={isPinned ? "currentColor" : "none"} />
-                        </button>
-                        <button
-                          className="turn-action-btn"
-                          title="Copy message"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            copyText(key, m.body);
-                          }}
-                        >
-                          {copiedKey === key ? <Check size={11} /> : <Copy size={11} />}
-                          <span>{copiedKey === key ? "Copied" : "Copy"}</span>
-                        </button>
-                        <button
-                          className="turn-action-btn"
-                          title="Quote & @mention into composer"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            quoteMessage(m);
-                          }}
-                        >
-                          <Quote size={11} />
-                          <span>Quote</span>
-                        </button>
-                        <button
-                          className="turn-action-btn"
-                          title="Relay this message straight into an AgentWatch session"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void openRelayModal(m);
-                          }}
-                        >
-                          <CornerUpRight size={11} />
-                          <span>Relay</span>
-                        </button>
-                      </div>
-                      <span
-                        style={{ fontFamily: "var(--font-mono)", fontSize: 11 }}
-                        title={m.created_at}
-                      >
-                        {m.stream_seq != null ? `#${m.stream_seq} · ` : ""}
-                        {relTime}
-                      </span>
-                    </div>
-                  </div>
-
-                  {isCollapsed ? (
-                    <div className="turn-collapsed-preview">{previewLine}</div>
-                  ) : (
-                    <>
-                      {imageUrls.length > 0 && (
-                        <div className="turn-attachments">
-                          {imageUrls.map((url, idx) => (
-                            <a key={url + idx} href={url} target="_blank" rel="noreferrer">
-                              <img className="turn-attachment-img" src={url} alt="screenshot" />
-                            </a>
-                          ))}
-                        </div>
-                      )}
-                      {cleanText && <MarkdownBody text={cleanText} />}
-                    </>
-                  )}
-                </div>
-              );
-            })}
+            {displayedMessages.map(({ msg: m, key, isCollapsed }) => (
+              <HubMessageCard
+                key={key}
+                msg={m}
+                msgKey={key}
+                isCollapsed={isCollapsed}
+                isPinned={Boolean(pinMapByKey[key])}
+                isCopied={copiedKey === key}
+                searchMatch={Boolean(searchLower)}
+                relTime={formatRelativeAge(m.created_at, nowMs)}
+                onExpand={handleExpandMsg}
+                onToggleCollapse={handleToggleCollapseMsg}
+                onTogglePin={handleTogglePinStable}
+                onCopy={copyText}
+                onQuote={quoteMessage}
+                onRelay={handleRelayStable}
+              />
+            ))}
           </div>
 
           {showJumpLatest && (

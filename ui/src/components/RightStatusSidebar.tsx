@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Activity,
@@ -131,9 +131,22 @@ export function RightStatusSidebar({
   }, []);
 
   useEffect(() => {
-    loadStatusData();
-    const id = window.setInterval(loadStatusData, 12000);
-    return () => window.clearInterval(id);
+    void loadStatusData();
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        void loadStatusData();
+      }
+    }, 12000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        void loadStatusData();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [loadStatusData, refreshTick]);
 
   const handleClaudeLogin = async () => {
@@ -151,12 +164,26 @@ export function RightStatusSidebar({
     void loadStatusData();
   };
 
-  const hiddenSet = new Set(railConfig.rightHidden);
-  const orderedAll: RightRailItemId[] = [
-    ...railConfig.rightOrder.filter((id) => ALL_RIGHT_RAIL_ITEMS.includes(id)),
-    ...ALL_RIGHT_RAIL_ITEMS.filter((id) => !railConfig.rightOrder.includes(id)),
-  ];
-  const visibleItems = orderedAll.filter((id) => !hiddenSet.has(id));
+  const { hiddenSet, orderedAll, visibleItems } = useMemo(() => {
+    const hidden = new Set(railConfig.rightHidden);
+    const validAll = new Set<RightRailItemId>(ALL_RIGHT_RAIL_ITEMS);
+    const inOrder = new Set<RightRailItemId>(railConfig.rightOrder);
+    const ordered: RightRailItemId[] = [
+      ...railConfig.rightOrder.filter((id) => validAll.has(id)),
+      ...ALL_RIGHT_RAIL_ITEMS.filter((id) => !inOrder.has(id)),
+    ];
+    return {
+      hiddenSet: hidden,
+      orderedAll: ordered,
+      visibleItems: ordered.filter((id) => !hidden.has(id)),
+    };
+  }, [railConfig.rightHidden, railConfig.rightOrder]);
+
+  const sessionById = useMemo(() => {
+    const m = new Map<string, BoundSession>();
+    for (const s of sessions) m.set(s.session_id, s);
+    return m;
+  }, [sessions]);
 
   const toggleItemVisible = (id: RightRailItemId) => {
     const nextHidden = hiddenSet.has(id)
@@ -442,7 +469,7 @@ export function RightStatusSidebar({
             <div className="status-empty">All bound sessions idle</div>
           ) : (
             activeTurnIds.map((sid) => {
-              const s = sessions.find((x) => x.session_id === sid);
+              const s = sessionById.get(sid);
               return (
                 <div className="status-kv" key={sid}>
                   <button

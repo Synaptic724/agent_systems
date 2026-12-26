@@ -554,8 +554,21 @@ export default function App() {
 
   useEffect(() => {
     loadHealth();
-    const timer = window.setInterval(loadHealth, 12000);
-    return () => window.clearInterval(timer);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        void loadHealth();
+      }
+    }, 12000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") {
+        void loadHealth();
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [loadHealth]);
 
   const handleThemeChange = (next: ThemeMode) => {
@@ -666,13 +679,21 @@ export default function App() {
 
   const activeTurnCount = health?.active_turns?.length || 0;
 
-  // Ordered + visible outer Left Rail items (app & window management ONLY)
-  const leftHiddenSet = new Set(railConfig.leftHidden);
-  const leftOrderedAll: LeftRailItemId[] = [
-    ...railConfig.leftOrder.filter((id) => ALL_LEFT_RAIL_ITEMS.includes(id)),
-    ...ALL_LEFT_RAIL_ITEMS.filter((id) => !railConfig.leftOrder.includes(id)),
-  ];
-  const leftVisible = leftOrderedAll.filter((id) => !leftHiddenSet.has(id));
+  // Ordered + visible outer Left Rail items (O(L) Set-based lookup instead of O(L²))
+  const { leftHiddenSet, leftOrderedAll, leftVisible } = useMemo(() => {
+    const hidden = new Set(railConfig.leftHidden);
+    const validAll = new Set<LeftRailItemId>(ALL_LEFT_RAIL_ITEMS);
+    const inOrder = new Set<LeftRailItemId>(railConfig.leftOrder);
+    const ordered: LeftRailItemId[] = [
+      ...railConfig.leftOrder.filter((id) => validAll.has(id)),
+      ...ALL_LEFT_RAIL_ITEMS.filter((id) => !inOrder.has(id)),
+    ];
+    return {
+      leftHiddenSet: hidden,
+      leftOrderedAll: ordered,
+      leftVisible: ordered.filter((id) => !hidden.has(id)),
+    };
+  }, [railConfig.leftHidden, railConfig.leftOrder]);
 
   const toggleLeftItem = (id: LeftRailItemId) => {
     const nextHidden = leftHiddenSet.has(id)

@@ -191,9 +191,13 @@ def get_codex_status() -> dict[str, Any]:
     exe = _find_codex_exe()
     version = ""
     if exe:
-        proc = _safe_run([exe, "--version"], timeout=5.0)
-        if proc and proc.returncode == 0:
-            version = proc.stdout.strip()
+        version = str(
+            _cached_cli_value(
+                f"ver:{exe}",
+                lambda: (p.stdout.strip() if (p := _safe_run([exe, "--version"], 5.0)) and p.returncode == 0 else ""),
+            )
+            or ""
+        )
     return {
         "placeholder": True,
         "installed": bool(exe),
@@ -229,6 +233,7 @@ _claude_scan_state: dict[str, Any] = {
     "summary": None,
 }
 _agy_quota_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_agy_usage_file_cache: dict[tuple[str, int, int], list[tuple[float, str, int, int, int]]] = {}
 _static_cli_cache: dict[str, tuple[float, Any]] = {}
 _overview_cache: dict[str, Any] = {"ts": 0.0, "key": "", "data": None}
 
@@ -404,11 +409,14 @@ def get_agy_quota(force_refresh: bool = False) -> dict[str, Any]:
 
 
 def get_agy_local_usage() -> dict[str, Any]:
-    """Aggregate rolling 5-hour and 7-day Antigravity local transcript usage."""
+    """Aggregate rolling 5-hour and 7-day Antigravity local transcript usage.
+
+    Caches parsed per-file ``(timestamp_epoch, model, in, cache_read, out)`` rows
+    by ``(path, mtime_ns, size)`` so unchanged transcripts resolve in O(1) I/O.
+    """
     now_utc = datetime.now(timezone.utc)
-    cut_5h = now_utc - timedelta(hours=5)
-    cut_7d = now_utc - timedelta(days=7)
-    cut_7d_ts = cut_7d.timestamp()
+    cut_5h_ts = (now_utc - timedelta(hours=5)).timestamp()
+    cut_7d_ts = (now_utc - timedelta(days=7)).timestamp()
 
     def _empty_bucket() -> dict[str, Any]:
         return {
@@ -428,43 +436,62 @@ def get_agy_local_usage() -> dict[str, Any]:
     if brain_root.exists():
         for tpath in brain_root.glob("*/.system_generated/logs/transcript.jsonl"):
             try:
-                if tpath.stat().st_mtime < cut_7d_ts:
-                    continue
+                st = tpath.stat()
             except OSError:
+                continue
+            if st.st_mtime < cut_7d_ts:
                 continue
             cid = tpath.parent.parent.parent.name
-            try:
-                with tpath.open("r", encoding="utf-8", errors="replace") as fh:
-                    for line in fh:
-                        if "PLANNER_RESPONSE" not in line:
-                            continue
-                        try:
-                            obj = json.loads(line)
-                        except json.JSONDecodeError:
-                            continue
-                        if obj.get("type") != "PLANNER_RESPONSE":
-                            continue
-                        ts = _parse_iso_utc(obj.get("created_at"))
-                        if ts is None or ts < cut_7d:
-                            continue
-                        in_t = int(obj.get("input_tokens") or 0)
-                        cr_t = int(obj.get("cache_read_tokens") or 0)
-                        out_t = int(obj.get("output_tokens") or 0)
-                        if in_t == 0 and cr_t == 0 and out_t == 0:
-                            continue
-                        mdl = str(obj.get("model") or "unknown")
-                        tot = in_t + cr_t + out_t
-                        targets = (b7, b5) if ts >= cut_5h else (b7,)
-                        for bucket in targets:
-                            bucket["turns"] += 1
-                            bucket["sessions"].add(cid)
-                            bucket["input_tokens"] += in_t
-                            bucket["cache_read_tokens"] += cr_t
-                            bucket["output_tokens"] += out_t
-                            bucket["total_tokens"] += tot
-                            bucket["models"][mdl] = bucket["models"].get(mdl, 0) + tot
-            except OSError:
-                continue
+            ckey = (str(tpath), st.st_mtime_ns, st.st_size)
+            with _scan_lock:
+                rows = _agy_usage_file_cache.get(ckey)
+            if rows is None:
+                parsed_rows: list[tuple[float, str, int, int, int]] = []
+                try:
+                    with tpath.open("r", encoding="utf-8", errors="replace") as fh:
+                        for line in fh:
+                            if "PLANNER_RESPONSE" not in line:
+                                continue
+                            try:
+                                obj = json.loads(line)
+                            except json.JSONDecodeError:
+                                continue
+                            if obj.get("type") != "PLANNER_RESPONSE":
+                                continue
+                            ts = _parse_iso_utc(obj.get("created_at"))
+                            if ts is None:
+                                continue
+                            ts_ep = ts.timestamp()
+                            if ts_ep < cut_7d_ts:
+                                continue
+                            in_t = int(obj.get("input_tokens") or 0)
+                            cr_t = int(obj.get("cache_read_tokens") or 0)
+                            out_t = int(obj.get("output_tokens") or 0)
+                            if in_t == 0 and cr_t == 0 and out_t == 0:
+                                continue
+                            mdl = str(obj.get("model") or "unknown")
+                            parsed_rows.append((ts_ep, mdl, in_t, cr_t, out_t))
+                except OSError:
+                    continue
+                with _scan_lock:
+                    if len(_agy_usage_file_cache) >= 256:
+                        _agy_usage_file_cache.pop(next(iter(_agy_usage_file_cache)))
+                    _agy_usage_file_cache[ckey] = parsed_rows
+                rows = parsed_rows
+
+            for ts_ep, mdl, in_t, cr_t, out_t in rows:
+                if ts_ep < cut_7d_ts:
+                    continue
+                tot = in_t + cr_t + out_t
+                targets = (b7, b5) if ts_ep >= cut_5h_ts else (b7,)
+                for bucket in targets:
+                    bucket["turns"] += 1
+                    bucket["sessions"].add(cid)
+                    bucket["input_tokens"] += in_t
+                    bucket["cache_read_tokens"] += cr_t
+                    bucket["output_tokens"] += out_t
+                    bucket["total_tokens"] += tot
+                    bucket["models"][mdl] = bucket["models"].get(mdl, 0) + tot
 
     def _finalize(b: dict[str, Any]) -> dict[str, Any]:
         ctx_tot = b["input_tokens"] + b["cache_read_tokens"]

@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Unit tests for backend connection pooling and O(1) caches."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "nats"))
+
+import discover_sessions  # noqa: E402
+import pg_store  # noqa: E402
+
+
+class _FakeRawCursor:
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self._rows = rows
+        self.description = [("val",)]
+        self.rowcount = len(rows)
+
+    def execute(self, query: str, params: object = None) -> None:
+        pass
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return list(self._rows)
+
+    def close(self) -> None:
+        pass
+
+
+class _FakeRawConn:
+    def __init__(self) -> None:
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = False
+
+    def cursor(self) -> _FakeRawCursor:
+        return _FakeRawCursor([(1,)])
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class TestPerfOptimizations(unittest.TestCase):
+    """Verify connection pool reuse, deterministic cleanup, and O(1) caches."""
+
+    def test_pg_store_pool_reuses_warm_connections_and_closes_cleanly(self) -> None:
+        created: list[_FakeRawConn] = []
+
+        def _fake_open() -> _FakeRawConn:
+            c = _FakeRawConn()
+            created.append(c)
+            return c
+
+        store = pg_store.PgMessageStore(pool_size=4)
+        with mock.patch.object(store, "_open_raw_connection", side_effect=_fake_open):
+            with store._connect() as c1:
+                c1.execute("SELECT 1")
+            with store._connect() as c2:
+                c2.execute("SELECT 1")
+            # Second sequential checkout must reuse the exact same warm connection
+            self.assertEqual(len(created), 1)
+            self.assertEqual(created[0].commits, 2)
+            self.assertFalse(created[0].closed)
+
+            # Error path discards broken connection instead of pooling it
+            try:
+                with store._connect():
+                    raise OSError("broken socket")
+            except OSError:
+                pass
+            self.assertTrue(created[0].closed)
+
+            with store._connect() as c3:
+                c3.execute("SELECT 1")
+            self.assertEqual(len(created), 2)
+            self.assertFalse(created[1].closed)
+
+            # Deterministic idempotent close() releases pooled sockets
+            store.close()
+            store.close()
+            self.assertTrue(created[1].closed)
+
+    def test_claude_path_and_context_cache_hit_o1(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            proj = fake_home / ".claude" / "projects" / "demo-proj"
+            proj.mkdir(parents=True)
+            sid = "33333333-4444-5555-6666-777777777777"
+            tfile = proj / f"{sid}.jsonl"
+            tfile.write_text(
+                json.dumps(
+                    {
+                        "type": "assistant",
+                        "timestamp": "2026-12-26T00:00:00Z",
+                        "cwd": "C:\\repo",
+                        "message": {
+                            "model": "claude-opus-5-6",
+                            "usage": {
+                                "input_tokens": 1000,
+                                "cache_read_input_tokens": 9000,
+                                "output_tokens": 500,
+                            },
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            with mock.patch.object(Path, "home", return_value=fake_home):
+                p1 = discover_sessions._find_claude_transcript_path(sid)
+                self.assertEqual(p1, tfile)
+                # Second lookup hits _CLAUDE_PATH_CACHE without globbing
+                with mock.patch.object(Path, "glob", side_effect=AssertionError("should use O(1) cache")):
+                    p2 = discover_sessions._find_claude_transcript_path(sid)
+                self.assertEqual(p2, tfile)
+
+                ctx1 = discover_sessions.read_session_context("claude", sid)
+                self.assertTrue(ctx1["available"])
+                self.assertEqual(ctx1["context_used"], 10000)
+
+                # Second context read hits _CONTEXT_CACHE without reading disk again
+                with mock.patch.object(
+                    discover_sessions,
+                    "_read_matching_tail_lines",
+                    side_effect=AssertionError("should hit O(1) context cache"),
+                ):
+                    ctx2 = discover_sessions.read_session_context("claude", sid)
+                self.assertEqual(ctx2["context_used"], 10000)
+
+
+if __name__ == "__main__":
+    unittest.main()

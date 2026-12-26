@@ -35,6 +35,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
+import time
 from typing import Any, Optional
 import uuid
 
@@ -75,34 +77,111 @@ def _slugify_group(name: str) -> str:
 store = pg_store.PgMessageStore()
 bridge = session_bridge.SessionBridge()
 _SERVER_STARTED_AT = datetime.now(timezone.utc).isoformat()
-_discover_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_cache_lock = threading.Lock()
+_discover_cache: dict[str, Any] = {"ts": 0.0, "data": None, "refreshing": False}
 _models_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_claude_auth_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_file_roots_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_nats_lock: Optional[asyncio.Lock] = None
+_shared_nats: dict[str, Any] = {"nc": None, "js": None, "stream_ready": False}
+
+
+def _get_nats_lock() -> asyncio.Lock:
+    global _nats_lock
+    if _nats_lock is None:
+        _nats_lock = asyncio.Lock()
+    return _nats_lock
+
+
+async def _get_shared_nats() -> tuple[Any, Any]:
+    """Return a shared persistent NATS client + JetStream context, reconnecting if closed."""
+    nc = _shared_nats["nc"]
+    js = _shared_nats["js"]
+    if nc is not None and js is not None and nc.is_connected:
+        return nc, js
+    async with _get_nats_lock():
+        nc = _shared_nats["nc"]
+        js = _shared_nats["js"]
+        if nc is not None and js is not None and nc.is_connected:
+            return nc, js
+        if nc is not None:
+            try:
+                await nc.close()
+            except Exception:
+                pass
+        nc, js = await nats_bus.connect_bus(NATS_URL)
+        await nats_bus.ensure_stream(js, NATS_STREAM)
+        _shared_nats["nc"] = nc
+        _shared_nats["js"] = js
+        _shared_nats["stream_ready"] = True
+        return nc, js
+
+
+async def _reset_shared_nats() -> None:
+    """Close and clear the shared NATS connection after a transport error or shutdown."""
+    async with _get_nats_lock():
+        nc = _shared_nats["nc"]
+        _shared_nats["nc"] = None
+        _shared_nats["js"] = None
+        _shared_nats["stream_ready"] = False
+        if nc is not None:
+            try:
+                await nc.close()
+            except Exception:
+                pass
 
 
 def _get_cached_models(max_age_seconds: float = 300.0) -> dict[str, Any]:
-    import time
-
     now = time.monotonic()
-    if _models_cache["data"] is not None and (now - float(_models_cache["ts"])) < max_age_seconds:
-        return _models_cache["data"]
+    with _cache_lock:
+        if _models_cache["data"] is not None and (now - float(_models_cache["ts"])) < max_age_seconds:
+            return _models_cache["data"]
     data = discover_sessions.list_available_models()
     # Only cache when agy models populated (avoid caching a transient cold-start CLI timeout)
     if (data.get("agy") or {}).get("raw") or not discover_sessions.find_agy_exe():
-        _models_cache["ts"] = now
-        _models_cache["data"] = data
+        with _cache_lock:
+            _models_cache["ts"] = now
+            _models_cache["data"] = data
     return data
+
+
+def _refresh_discovery_background(limit: int = 60) -> None:
+    """Refresh session discovery off the request path (stale-while-revalidate)."""
+    with _cache_lock:
+        if _discover_cache["refreshing"]:
+            return
+        _discover_cache["refreshing"] = True
+
+    def _worker() -> None:
+        try:
+            data = discover_sessions.discover_all(limit)
+            with _cache_lock:
+                _discover_cache["ts"] = time.monotonic()
+                _discover_cache["data"] = data
+        except Exception:
+            pass
+        finally:
+            with _cache_lock:
+                _discover_cache["refreshing"] = False
+
+    threading.Thread(target=_worker, name="session-discovery-refresh", daemon=True).start()
 
 
 def _get_cached_discovery(max_age_seconds: float = 20.0) -> dict[str, Any]:
-    import time
-
     now = time.monotonic()
-    if _discover_cache["data"] is not None and (now - float(_discover_cache["ts"])) < max_age_seconds:
-        return _discover_cache["data"]
+    with _cache_lock:
+        cached = _discover_cache["data"]
+        age = now - float(_discover_cache["ts"])
+    if cached is not None:
+        if age >= max_age_seconds:
+            _refresh_discovery_background(60)
+        return cached
     data = discover_sessions.discover_all(60)
-    _discover_cache["ts"] = now
-    _discover_cache["data"] = data
+    with _cache_lock:
+        _discover_cache["ts"] = time.monotonic()
+        _discover_cache["data"] = data
     return data
+
 
 app = FastAPI(title="SynapticCommand", version="1.0.0")
 app.add_middleware(
@@ -123,6 +202,15 @@ app.add_middleware(
 async def _startup() -> None:
     await asyncio.to_thread(store.ensure_schema)
     provider_intel._trigger_claude_scan_background(force=False)
+    # Pre-warm models catalog and session discovery on daemon threads so first UI requests are instant
+    threading.Thread(target=_get_cached_models, name="models-warmup", daemon=True).start()
+    _refresh_discovery_background(60)
+
+
+@app.on_event("shutdown")
+async def _shutdown() -> None:
+    await _reset_shared_nats()
+    await asyncio.to_thread(store.close)
 
 
 # --- Request Models ---
@@ -245,23 +333,22 @@ class HubSendRequest(BaseModel):
 
 @app.get("/api/health")
 async def api_health() -> dict[str, Any]:
-    pg_health: dict[str, Any]
-    try:
-        pg_health = await asyncio.to_thread(store.health)
-    except Exception as exc:
-        pg_health = {"connected": False, "error": str(exc)}
-
-    nats_ok = False
-    nats_err = ""
-    try:
-        nc, js = await nats_bus.connect_bus(NATS_URL)
+    async def _check_pg() -> dict[str, Any]:
         try:
-            await nats_bus.ensure_stream(js, NATS_STREAM)
-            nats_ok = nc.is_connected
-        finally:
-            await nc.close()
-    except Exception as exc:
-        nats_err = str(exc)
+            return await asyncio.to_thread(store.health)
+        except Exception as exc:
+            return {"connected": False, "error": str(exc)}
+
+    async def _check_nats() -> tuple[bool, str]:
+        try:
+            nc, js = await _get_shared_nats()
+            await js.stream_info(NATS_STREAM)
+            return bool(nc.is_connected), ""
+        except Exception as exc:
+            await _reset_shared_nats()
+            return False, str(exc)
+
+    pg_health, (nats_ok, nats_err) = await asyncio.gather(_check_pg(), _check_nats())
 
     gil_fn = getattr(sys, "_is_gil_enabled", None)
     return {
@@ -512,8 +599,13 @@ async def api_get_local_image(path: str = Query(min_length=1)):
     return FileResponse(str(target))
 
 
-def _collect_allowed_file_roots() -> list[Path]:
-    """Build the current list of allowed workspace roots for the local file viewer."""
+def _collect_allowed_file_roots(max_age_seconds: float = 15.0) -> list[Path]:
+    """Build the current list of allowed workspace roots for the local file viewer (cached)."""
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _file_roots_cache["data"]
+        if cached is not None and (now - float(_file_roots_cache["ts"])) < max_age_seconds:
+            return list(cached)
     home = Path.home()
     roots: list[Path] = [
         REPO_ROOT,
@@ -527,7 +619,7 @@ def _collect_allowed_file_roots() -> list[Path]:
         home / "src",
     ]
     try:
-        for sess in store.list_sessions():
+        for sess in store.list_ui_sessions():
             cwd_str = str(sess.get("cwd") or "").strip()
             if cwd_str:
                 roots.append(Path(cwd_str))
@@ -544,7 +636,10 @@ def _collect_allowed_file_roots() -> list[Path]:
         if resolved not in seen:
             seen.add(resolved)
             unique.append(resolved)
-    return unique
+    with _cache_lock:
+        _file_roots_cache["ts"] = now
+        _file_roots_cache["data"] = unique
+    return list(unique)
 
 
 @app.get("/api/files/read")
@@ -649,7 +744,14 @@ async def api_open_external_file(body: OpenExternalFileRequest) -> dict[str, Any
 
 
 @app.get("/api/auth/claude/status")
-async def api_claude_auth_status() -> dict[str, Any]:
+async def api_claude_auth_status(refresh: bool = Query(default=False)) -> dict[str, Any]:
+    now = time.monotonic()
+    if not refresh:
+        with _cache_lock:
+            cached = _claude_auth_cache["data"]
+            if cached is not None and (now - float(_claude_auth_cache["ts"])) < 60.0:
+                return dict(cached)
+
     exe = discover_sessions.find_claude_exe()
     if not exe:
         return {"ok": False, "loggedIn": False, "error": "claude.exe not found", "claude_exe": None}
@@ -671,7 +773,11 @@ async def api_claude_auth_status() -> dict[str, Any]:
             data = json.loads(proc.stdout.strip() or "{}")
         except json.JSONDecodeError:
             data = {"loggedIn": False, "raw": proc.stdout.strip()[:200]}
-        return {"ok": True, "claude_exe": exe, **data}
+        res = {"ok": True, "claude_exe": exe, **data}
+        with _cache_lock:
+            _claude_auth_cache["ts"] = time.monotonic()
+            _claude_auth_cache["data"] = res
+        return res
 
     return await asyncio.to_thread(_check)
 
@@ -681,6 +787,9 @@ async def api_claude_auth_login() -> dict[str, Any]:
     exe = discover_sessions.find_claude_exe()
     if not exe:
         raise HTTPException(status_code=404, detail="claude.exe not found on this machine.")
+    with _cache_lock:
+        _claude_auth_cache["ts"] = 0.0
+        _claude_auth_cache["data"] = None
     provider_intel.invalidate_provider_caches()
     if os.name == "nt":
         subprocess.Popen(
@@ -697,6 +806,9 @@ async def api_claude_auth_login() -> dict[str, Any]:
 
 @app.post("/api/providers/claude/logout")
 async def api_claude_auth_logout() -> dict[str, Any]:
+    with _cache_lock:
+        _claude_auth_cache["ts"] = 0.0
+        _claude_auth_cache["data"] = None
     return await asyncio.to_thread(provider_intel.logout_claude)
 
 
@@ -995,13 +1107,19 @@ async def api_session_transcript(
     if binding is None:
         raise HTTPException(status_code=404, detail="Session binding not found.")
     runtime = str(binding["runtime"])
-    try:
-        disk_turns = await asyncio.to_thread(
-            discover_sessions.read_transcript, runtime, session_id, limit
-        )
-    except OSError:
-        disk_turns = []
-    app_turns = await asyncio.to_thread(store.list_ui_turns, session_id, limit)
+
+    async def _read_disk() -> list[dict[str, Any]]:
+        try:
+            return await asyncio.to_thread(
+                discover_sessions.read_transcript, runtime, session_id, limit
+            )
+        except OSError:
+            return []
+
+    disk_turns, app_turns = await asyncio.gather(
+        _read_disk(),
+        asyncio.to_thread(store.list_ui_turns, session_id, limit),
+    )
     now_utc = datetime.now(timezone.utc)
     disk_turns, ignored_disk = discover_sessions.filter_items_since_minutes(
         disk_turns, "timestamp", since_minutes, now=now_utc
@@ -1024,17 +1142,13 @@ async def api_session_transcript(
 
 async def _publish_session_event_best_effort(session_id: str, payload: dict[str, Any]) -> None:
     try:
-        nc, _ = await nats_bus.connect_bus(NATS_URL)
-        try:
-            await nc.publish(
-                f"sessions.{session_id}.out",
-                json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            )
-            await nc.flush(timeout=1)
-        finally:
-            await nc.close()
+        nc, _ = await _get_shared_nats()
+        await nc.publish(
+            f"sessions.{session_id}.out",
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        )
     except Exception:
-        pass
+        await _reset_shared_nats()
 
 
 @app.post("/api/sessions/{session_id}/turn")
@@ -1225,37 +1339,44 @@ async def api_hub_stream(request: Request) -> StreamingResponse:
 
 @app.get("/api/hub/overview")
 async def api_hub_overview(window: int = Query(default=15, ge=1, le=1440)) -> dict[str, Any]:
-    board = await asyncio.to_thread(store.list_agents_board, window)
-    rooms = await asyncio.to_thread(store.list_rooms, None)
-    pg_health = await asyncio.to_thread(store.health)
+    board, rooms, pg_health = await asyncio.gather(
+        asyncio.to_thread(store.list_agents_board, window),
+        asyncio.to_thread(store.list_rooms, None),
+        asyncio.to_thread(store.health),
+    )
 
     nats_summary: dict[str, Any] = {"connected": False}
     try:
-        nc, js = await nats_bus.connect_bus(NATS_URL)
-        try:
-            si = await nats_bus.ensure_stream(js, NATS_STREAM)
-            kv_live = await nats_bus.list_live_kv_agents(js)
-            inboxes: dict[str, int] = {}
-            all_agents = [*(a["agent_id"] for a in board["active"]), *(a["agent_id"] for a in board["inactive"])]
-            for aid in all_agents:
-                try:
-                    ci = await js.consumer_info(NATS_STREAM, nats_bus.consumer_name(str(aid)))
-                    inboxes[str(aid)] = ci.num_pending
-                except Exception:
-                    inboxes[str(aid)] = 0
-            nats_summary = {
-                "connected": nc.is_connected,
-                "url": NATS_URL,
-                "stream": si.config.name,
-                "subjects": si.config.subjects,
-                "messages": si.state.messages,
-                "consumer_count": si.state.consumer_count,
-                "presence_kv_active": kv_live,
-                "inbox_pending": inboxes,
-            }
-        finally:
-            await nc.close()
+        nc, js = await _get_shared_nats()
+        all_agents = [
+            *(str(a["agent_id"]) for a in board["active"]),
+            *(str(a["agent_id"]) for a in board["inactive"]),
+        ]
+
+        async def _inbox_pending(aid: str) -> tuple[str, int]:
+            try:
+                ci = await js.consumer_info(NATS_STREAM, nats_bus.consumer_name(aid))
+                return aid, int(ci.num_pending)
+            except Exception:
+                return aid, 0
+
+        si, kv_live, inbox_pairs = await asyncio.gather(
+            js.stream_info(NATS_STREAM),
+            nats_bus.list_live_kv_agents(js),
+            asyncio.gather(*(_inbox_pending(aid) for aid in all_agents)),
+        )
+        nats_summary = {
+            "connected": nc.is_connected,
+            "url": NATS_URL,
+            "stream": si.config.name,
+            "subjects": si.config.subjects,
+            "messages": si.state.messages,
+            "consumer_count": si.state.consumer_count,
+            "presence_kv_active": kv_live,
+            "inbox_pending": dict(inbox_pairs),
+        }
     except Exception as exc:
+        await _reset_shared_nats()
         nats_summary = {"connected": False, "error": str(exc)}
 
     return {
