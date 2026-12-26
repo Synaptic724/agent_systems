@@ -114,12 +114,18 @@ function renderLinkLabel(label: string): React.ReactNode {
   return label;
 }
 
+const INLINE_SYNTAX_HINT_RE = /[`<[*~]|https?:\/\/|file:\/\/\//i;
+
 function renderInline(
   line: string,
   keyPrefix: string,
   openFile?: (href: string, baseCwd?: string) => void,
   baseCwd?: string
 ): React.ReactNode[] {
+  // O(1) fast-path: plain prose lines without any Markdown or URL tokens skip the multi-group regex loop
+  if (!INLINE_SYNTAX_HINT_RE.test(line)) {
+    return [line];
+  }
   const nodes: React.ReactNode[] = [];
   // Matches: `code`, <br/>, [label](href), **bold**, *italic*, ~~strike~~, bare https:// or file:/// URLs
   const tokenRe =

@@ -38,17 +38,43 @@ async function jsonFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 type MacrosListResult = { ok: boolean; count: number; macros: MacroRecord[] };
+type GroupsListResult = { ok: boolean; groups: UiGroup[] };
+type SessionsListResult = { ok: boolean; sessions: BoundSession[] };
+
 const _macrosCache = new Map<string, { ts: number; data: MacrosListResult }>();
 const _macrosInflight = new Map<string, Promise<MacrosListResult>>();
 const _transcriptEtags = new Map<string, string>();
+
+let _groupsCache: { ts: number; data: GroupsListResult } | null = null;
+let _groupsInflight: Promise<GroupsListResult> | null = null;
+let _sessionsCache: { ts: number; data: SessionsListResult } | null = null;
+let _sessionsInflight: Promise<SessionsListResult> | null = null;
+const _hubOverviewCache = new Map<number, { ts: number; data: HubOverview }>();
+const _hubOverviewInflight = new Map<number, Promise<HubOverview>>();
 
 function invalidateMacrosCache(): void {
   _macrosCache.clear();
   _macrosInflight.clear();
 }
 
+function invalidateGroupsCache(): void {
+  _groupsCache = null;
+  _groupsInflight = null;
+}
+
+function invalidateSessionsCache(): void {
+  _sessionsCache = null;
+  _sessionsInflight = null;
+}
+
+function invalidateHubOverviewCache(): void {
+  _hubOverviewCache.clear();
+  _hubOverviewInflight.clear();
+}
+
 export const api = {
-  health: () => jsonFetch<HealthResponse>("/api/health"),
+  health: (refresh = false) =>
+    jsonFetch<HealthResponse>(`/api/health${refresh ? "?refresh=true" : ""}`),
 
   restartBackend: () =>
     jsonFetch<{ ok: boolean; restarting?: boolean; old_pid?: number }>(
@@ -228,18 +254,44 @@ export const api = {
     return res;
   },
 
-  listGroups: () => jsonFetch<{ ok: boolean; groups: UiGroup[] }>("/api/groups"),
+  listGroups: (force = false): Promise<GroupsListResult> => {
+    const now = Date.now();
+    if (!force) {
+      if (_groupsCache && now - _groupsCache.ts < 2000) {
+        return Promise.resolve(_groupsCache.data);
+      }
+      if (_groupsInflight) return _groupsInflight;
+    }
+    const p = jsonFetch<GroupsListResult>("/api/groups")
+      .then((data) => {
+        _groupsCache = { ts: Date.now(), data };
+        return data;
+      })
+      .finally(() => {
+        _groupsInflight = null;
+      });
+    _groupsInflight = p;
+    return p;
+  },
 
-  createGroup: (name: string, color: string) =>
-    jsonFetch<{ ok: boolean; group: UiGroup }>("/api/groups", {
+  createGroup: async (name: string, color: string) => {
+    const res = await jsonFetch<{ ok: boolean; group: UiGroup }>("/api/groups", {
       method: "POST",
       body: JSON.stringify({ name, color }),
-    }),
+    });
+    invalidateGroupsCache();
+    return res;
+  },
 
-  deleteGroup: (groupId: string) =>
-    jsonFetch<{ ok: boolean; deleted: boolean }>(`/api/groups/${encodeURIComponent(groupId)}`, {
-      method: "DELETE",
-    }),
+  deleteGroup: async (groupId: string) => {
+    const res = await jsonFetch<{ ok: boolean; deleted: boolean }>(
+      `/api/groups/${encodeURIComponent(groupId)}`,
+      { method: "DELETE" }
+    );
+    invalidateGroupsCache();
+    invalidateSessionsCache();
+    return res;
+  },
 
   getGroupNotes: (groupId: string) =>
     jsonFetch<{ ok: boolean; notes: GroupNotes }>(
@@ -285,9 +337,27 @@ export const api = {
       sessions: DiscoveredSession[];
     }>(`/api/sessions/discover?limit=${limit}`),
 
-  listSessions: () => jsonFetch<{ ok: boolean; sessions: BoundSession[] }>("/api/sessions"),
+  listSessions: (force = false): Promise<SessionsListResult> => {
+    const now = Date.now();
+    if (!force) {
+      if (_sessionsCache && now - _sessionsCache.ts < 2000) {
+        return Promise.resolve(_sessionsCache.data);
+      }
+      if (_sessionsInflight) return _sessionsInflight;
+    }
+    const p = jsonFetch<SessionsListResult>("/api/sessions")
+      .then((data) => {
+        _sessionsCache = { ts: Date.now(), data };
+        return data;
+      })
+      .finally(() => {
+        _sessionsInflight = null;
+      });
+    _sessionsInflight = p;
+    return p;
+  },
 
-  bindSession: (payload: {
+  bindSession: async (payload: {
     session_id?: string;
     runtime: RuntimeKind;
     group_id: string | null;
@@ -297,13 +367,19 @@ export const api = {
     model?: string;
     effort?: string;
     spawn_new?: boolean;
-  }) =>
-    jsonFetch<{ ok: boolean; session: BoundSession; is_new: boolean }>("/api/sessions/bind", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+  }) => {
+    const res = await jsonFetch<{ ok: boolean; session: BoundSession; is_new: boolean }>(
+      "/api/sessions/bind",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    );
+    invalidateSessionsCache();
+    return res;
+  },
 
-  patchSession: (
+  patchSession: async (
     sessionId: string,
     payload: {
       group_id?: string | null;
@@ -313,14 +389,17 @@ export const api = {
       model?: string;
       effort?: string;
     }
-  ) =>
-    jsonFetch<{ ok: boolean; session: BoundSession }>(
+  ) => {
+    const res = await jsonFetch<{ ok: boolean; session: BoundSession }>(
       `/api/sessions/${encodeURIComponent(sessionId)}`,
       {
         method: "PATCH",
         body: JSON.stringify(payload),
       }
-    ),
+    );
+    invalidateSessionsCache();
+    return res;
+  },
 
   openNativeSession: (sessionId: string, mode: "terminal" | "desktop" = "terminal") =>
     jsonFetch<{ ok: boolean; mode: string; runtime: string }>(
@@ -331,28 +410,41 @@ export const api = {
       }
     ),
 
-  unbindSession: (sessionId: string) =>
-    jsonFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-      method: "DELETE",
-    }),
+  unbindSession: async (sessionId: string) => {
+    const res = await jsonFetch<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}`,
+      { method: "DELETE" }
+    );
+    invalidateSessionsCache();
+    return res;
+  },
 
-  startSession: (sessionId: string) =>
-    jsonFetch<{ ok: boolean; session: BoundSession }>(
+  startSession: async (sessionId: string) => {
+    const res = await jsonFetch<{ ok: boolean; session: BoundSession }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/start`,
       { method: "POST" }
-    ),
+    );
+    invalidateSessionsCache();
+    return res;
+  },
 
-  interruptSession: (sessionId: string) =>
-    jsonFetch<{ ok: boolean; session: BoundSession; busy: boolean }>(
+  interruptSession: async (sessionId: string) => {
+    const res = await jsonFetch<{ ok: boolean; session: BoundSession; busy: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/interrupt`,
       { method: "POST" }
-    ),
+    );
+    invalidateSessionsCache();
+    return res;
+  },
 
-  stopSession: (sessionId: string) =>
-    jsonFetch<{ ok: boolean; session: BoundSession }>(
+  stopSession: async (sessionId: string) => {
+    const res = await jsonFetch<{ ok: boolean; session: BoundSession }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/stop`,
       { method: "POST" }
-    ),
+    );
+    invalidateSessionsCache();
+    return res;
+  },
 
   getTranscript: async (
     sessionId: string,
@@ -466,8 +558,29 @@ export const api = {
     }
   },
 
-  hubOverview: (windowMinutes = 15) =>
-    jsonFetch<HubOverview>(`/api/hub/overview?window=${windowMinutes}`),
+  hubOverview: (windowMinutes = 15, force = false): Promise<HubOverview> => {
+    const now = Date.now();
+    if (!force) {
+      const hit = _hubOverviewCache.get(windowMinutes);
+      if (hit && now - hit.ts < 2000) {
+        return Promise.resolve(hit.data);
+      }
+      const pending = _hubOverviewInflight.get(windowMinutes);
+      if (pending) return pending;
+    }
+    const p = jsonFetch<HubOverview>(
+      `/api/hub/overview?window=${windowMinutes}${force ? "&refresh=true" : ""}`
+    )
+      .then((data) => {
+        _hubOverviewCache.set(windowMinutes, { ts: Date.now(), data });
+        return data;
+      })
+      .finally(() => {
+        _hubOverviewInflight.delete(windowMinutes);
+      });
+    _hubOverviewInflight.set(windowMinutes, p);
+    return p;
+  },
 
   hubMessages: (params: {
     scope: "room" | "dm" | "all";
@@ -494,13 +607,16 @@ export const api = {
     }>(`/api/hub/messages?${qs.toString()}`);
   },
 
-  hubCreateRoom: (roomId: string, description: string) =>
-    jsonFetch<{ ok: boolean }>("/api/hub/rooms", {
+  hubCreateRoom: async (roomId: string, description: string) => {
+    const res = await jsonFetch<{ ok: boolean }>("/api/hub/rooms", {
       method: "POST",
       body: JSON.stringify({ room_id: roomId, description }),
-    }),
+    });
+    invalidateHubOverviewCache();
+    return res;
+  },
 
-  hubSend: (payload: {
+  hubSend: async (payload: {
     scope: "room" | "dm";
     sender: string;
     to?: string;
@@ -508,11 +624,14 @@ export const api = {
     kind?: string;
     thread_id?: string;
     body: string;
-  }) =>
-    jsonFetch<{ ok: boolean; id?: string; seq?: number }>("/api/hub/send", {
+  }) => {
+    const res = await jsonFetch<{ ok: boolean; id?: string; seq?: number }>("/api/hub/send", {
       method: "POST",
       body: JSON.stringify(payload),
-    }),
+    });
+    invalidateHubOverviewCache();
+    return res;
+  },
 
   readLocalFile: (path: string, cwd = "") => {
     const qs = new URLSearchParams();

@@ -350,10 +350,10 @@ def discover_agy_sessions(limit: int = 40) -> list[dict[str, Any]]:
                     "transcript_path": str(tpath),
                     "preview": "",
                 }
-            # Extract a quick preview from tail of transcript
+            # Extract a quick preview from tail of compact transcript (avoids reading multi-MB full log for 180-char snippet)
             if not sessions[cid]["preview"]:
                 try:
-                    turns = read_agy_transcript(cid, limit=4)
+                    turns = read_agy_transcript(cid, limit=4, prefer_compact=True)
                     if turns:
                         sessions[cid]["preview"] = turns[-1]["text"][:180]
                 except OSError:
@@ -455,7 +455,7 @@ def _coalesce_turns(raw_turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def _find_agy_transcript_path(session_id: str) -> Optional[Path]:
+def _find_agy_transcript_path(session_id: str, *, prefer_compact: bool = False) -> Optional[Path]:
     """Return ``transcript_full.jsonl`` when present, falling back to ``transcript.jsonl``."""
     logs_dir = (
         Path.home()
@@ -466,23 +466,32 @@ def _find_agy_transcript_path(session_id: str) -> Optional[Path]:
         / ".system_generated"
         / "logs"
     )
+    compact_path = logs_dir / "transcript.jsonl"
     full_path = logs_dir / "transcript_full.jsonl"
+    if prefer_compact:
+        if compact_path.is_file():
+            return compact_path
+        if full_path.is_file():
+            return full_path
+        return None
     if full_path.is_file():
         return full_path
-    compact_path = logs_dir / "transcript.jsonl"
     if compact_path.is_file():
         return compact_path
     return None
 
 
-def read_agy_transcript(session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+def read_agy_transcript(
+    session_id: str, limit: int = 50, *, prefer_compact: bool = False
+) -> list[dict[str, Any]]:
     """Read recent user/assistant turns from Antigravity's untruncated transcript.
 
     Prefers ``transcript_full.jsonl`` so long responses do not show compact
     ``<truncated N bytes>`` placeholders, falling back to ``transcript.jsonl``
-    if the full log is unavailable. Results are cached by ``(path, mtime_ns, size, limit)``.
+    if the full log is unavailable. Pass ``prefer_compact=True`` only for short
+    discovery preview snippets. Results are cached by ``(path, mtime_ns, size, limit)``.
     """
-    tpath = _find_agy_transcript_path(session_id)
+    tpath = _find_agy_transcript_path(session_id, prefer_compact=prefer_compact)
     if tpath is None:
         return []
     try:

@@ -55,6 +55,10 @@ interface Props {
 type SessionSortMode = "recent" | "alpha" | "runtime";
 
 const GROUP_COLORS = ["#d97757", "#4f86f7", "#3aa86b", "#9b6dff", "#e59a2d", "#d53f8c"];
+const EMPTY_TURNS: TranscriptTurn[] = [];
+const EMPTY_QUEUE: QueuedTurn[] = [];
+const EMPTY_ATTACHMENTS: AttachmentItem[] = [];
+const EMPTY_PINS: PinnedMessage[] = [];
 
 export function AgentWatch({
   refreshTick,
@@ -1454,15 +1458,15 @@ export function AgentWatch({
         otherSessionId={isSplitPane ? selectedId : splitSessionId}
         splitOpen={Boolean(splitSession)}
         notesGroupId={notesGroupId}
-        turns={turnsBySession[sid] || []}
+        turns={turnsBySession[sid] || EMPTY_TURNS}
         ignoredOlderCount={ignoredOlderBySession[sid] || 0}
         isStreaming={Boolean(streamingBySession[sid])}
         isLoading={Boolean(loadingBySession[sid])}
         error={(errorsBySession[sid] || "") || (!isSplitPane ? globalError : "")}
-        queuedMessages={queuesBySession[sid] || []}
+        queuedMessages={queuesBySession[sid] || EMPTY_QUEUE}
         draft={draftsBySession[sid] || ""}
-        pendingAttachments={attachmentsBySession[sid] || []}
-        pins={pinsBySession[sid] || []}
+        pendingAttachments={attachmentsBySession[sid] || EMPTY_ATTACHMENTS}
+        pins={pinsBySession[sid] || EMPTY_PINS}
         contextInfo={contextBySession[sid]}
         modelsCatalog={modelsCatalog}
         claudeAuth={claudeAuth}

@@ -472,6 +472,93 @@ class PgMessageStore:
             with conn.cursor() as cur:
                 cur.execute(SCHEMA_SQL)
 
+    def get_hub_overview_snapshot(
+        self, active_minutes: int = DEFAULT_ACTIVE_MINUTES
+    ) -> tuple[dict[str, object], list[dict[str, object]], dict[str, object]]:
+        """Fetch agent board, public rooms, and Postgres health on one pooled connection."""
+        window = max(1, int(active_minutes))
+        with self._connect() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT
+                        a.*,
+                        EXTRACT(EPOCH FROM (now() - a.last_seen_at))::bigint AS idle_seconds,
+                        (a.last_seen_at >= now() - make_interval(mins => %s)) AS active,
+                        COALESCE(rm.rooms, '{}'::text[]) AS rooms
+                    FROM agents a
+                    LEFT JOIN (
+                        SELECT agent_id, array_agg(room_id ORDER BY room_id) AS rooms
+                        FROM room_members
+                        GROUP BY agent_id
+                    ) rm ON rm.agent_id = a.agent_id
+                    ORDER BY a.last_seen_at DESC
+                    """,
+                    (window,),
+                )
+                agent_rows = [_format_row(r) for r in cur.fetchall()]
+
+                cur.execute(
+                    """
+                    SELECT
+                        r.*,
+                        COALESCE(rm.members, '{}'::text[]) AS members,
+                        COALESCE(mc.message_count, 0) AS message_count
+                    FROM rooms r
+                    LEFT JOIN (
+                        SELECT room_id, array_agg(agent_id ORDER BY agent_id) AS members
+                        FROM room_members
+                        GROUP BY room_id
+                    ) rm ON rm.room_id = r.room_id
+                    LEFT JOIN (
+                        SELECT room_id, count(*) AS message_count
+                        FROM agent_messages
+                        WHERE room_id <> ''
+                        GROUP BY room_id
+                    ) mc ON mc.room_id = r.room_id
+                    WHERE NOT r.is_private
+                    ORDER BY r.room_id
+                    """
+                )
+                rooms = [_format_row(r) for r in cur.fetchall()]
+
+                cur.execute(
+                    """
+                    SELECT
+                        current_database() AS db,
+                        (SELECT count(*) FROM agents) AS agents_total,
+                        (SELECT count(*) FROM agents WHERE last_seen_at >= now() - interval '15 minutes') AS agents_active_15m,
+                        (SELECT count(*) FROM rooms) AS rooms_total,
+                        (SELECT count(*) FROM agent_messages) AS messages_total,
+                        (SELECT count(*) FROM agent_messages WHERE status = 'sent') AS messages_unacked,
+                        (SELECT count(*) FROM agent_messages WHERE status = 'acked') AS messages_acked
+                    """
+                )
+                counts = cur.fetchone() or {}
+
+        active = [r for r in agent_rows if r.get("active")]
+        inactive = [r for r in agent_rows if not r.get("active")]
+        board: dict[str, object] = {
+            "active_window_minutes": window,
+            "active_count": len(active),
+            "inactive_count": len(inactive),
+            "active": active,
+            "inactive": inactive,
+        }
+        pg_health: dict[str, object] = {
+            "connected": True,
+            "host": self.config.host,
+            "port": self.config.port,
+            "database": counts.get("db"),
+            "agents_total": counts.get("agents_total", 0),
+            "agents_active_15m": counts.get("agents_active_15m", 0),
+            "rooms_total": counts.get("rooms_total", 0),
+            "messages_total": counts.get("messages_total", 0),
+            "messages_unacked": counts.get("messages_unacked", 0),
+            "messages_acked": counts.get("messages_acked", 0),
+        }
+        return board, rooms, pg_health
+
     def health(self) -> dict[str, object]:
         """Verify PostgreSQL connectivity and return summary counts in one round-trip."""
         with self._connect() as conn:
@@ -1308,23 +1395,48 @@ class PgMessageStore:
                     ),
                 )
 
-    def list_ui_turns(self, session_id: str, limit: int = 50) -> list[dict[str, object]]:
-        """List AgentCommand-triggered turns for ``session_id``."""
+    def list_ui_turns(
+        self,
+        session_id: str,
+        limit: int = 50,
+        *,
+        created_after: Optional[datetime] = None,
+    ) -> list[dict[str, object]]:
+        """List AgentCommand-triggered turns for ``session_id``.
+
+        When ``created_after`` is provided, only turns strictly newer than that
+        timestamp are queried via the ``(session_id, created_at DESC)`` index,
+        avoiding fetching duplicate response blobs already present in disk logs.
+        """
         capped = max(1, min(200, int(limit)))
         with self._connect() as conn:
             with conn.cursor() as cur:
-                cur.execute(
-                    """
-                    SELECT * FROM (
-                        SELECT * FROM agent_command.turns
-                        WHERE session_id = %s
-                        ORDER BY created_at DESC
-                        LIMIT %s
-                    ) sub
-                    ORDER BY created_at ASC
-                    """,
-                    (session_id, capped),
-                )
+                if created_after is not None:
+                    cur.execute(
+                        """
+                        SELECT * FROM (
+                            SELECT * FROM agent_command.turns
+                            WHERE session_id = %s AND created_at > %s
+                            ORDER BY created_at DESC
+                            LIMIT %s
+                        ) sub
+                        ORDER BY created_at ASC
+                        """,
+                        (session_id, created_after, capped),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT * FROM (
+                            SELECT * FROM agent_command.turns
+                            WHERE session_id = %s
+                            ORDER BY created_at DESC
+                            LIMIT %s
+                        ) sub
+                        ORDER BY created_at ASC
+                        """,
+                        (session_id, capped),
+                    )
                 return [_format_row(r) for r in cur.fetchall()]
 
     def get_preferences(self) -> dict[str, object]:

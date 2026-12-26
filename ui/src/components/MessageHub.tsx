@@ -88,11 +88,15 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
-function formatRelativeAge(ts?: string, nowMs = Date.now()): string {
-  if (!ts) return "";
+function parseTimestampMs(ts?: string): number | null {
+  if (!ts) return null;
   const ms = Date.parse(ts);
-  if (Number.isNaN(ms)) return ts.slice(11, 19);
-  const diffSec = Math.max(0, Math.floor((nowMs - ms) / 1000));
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function formatRelativeAgeFromMs(tsMs: number | null, rawTs?: string, nowMs = Date.now()): string {
+  if (tsMs === null) return rawTs ? rawTs.slice(11, 19) : "";
+  const diffSec = Math.max(0, Math.floor((nowMs - tsMs) / 1000));
   if (diffSec < 45) return "just now";
   const mins = Math.floor(diffSec / 60);
   if (mins < 60) return `${mins}m ago`;
@@ -100,13 +104,6 @@ function formatRelativeAge(ts?: string, nowMs = Date.now()): string {
   if (hrs < 24) return `${hrs}h ago`;
   const days = Math.floor(hrs / 24);
   return `${days}d ago`;
-}
-
-function msgAgeMinutes(ts?: string, nowMs = Date.now()): number | null {
-  if (!ts) return null;
-  const ms = Date.parse(ts);
-  if (Number.isNaN(ms)) return null;
-  return Math.max(0, (nowMs - ms) / 60000);
 }
 
 function extractInlineImageUrls(text: string): { cleanText: string; imageUrls: string[] } {
@@ -800,6 +797,9 @@ export function MessageHub({
   togglePinMsgRef.current = togglePinMessage;
   openRelayRef.current = openRelayModal;
 
+  // Pre-parse ISO timestamps once per messages update (O(1) subtraction on 30s ticks)
+  const parsedMsgTimes = useMemo(() => messages.map((m) => parseTimestampMs(m.created_at)), [messages]);
+
   const { visibleMessages, hiddenCount, autoCollapsedCount, clientIgnoredCount, inScopeTotal } =
     useMemo(() => {
       let hidden = 0;
@@ -809,22 +809,25 @@ export function MessageHub({
       const hideMin = getHideThresholdMinutes(chatSettings);
       const collapseMin = getCollapseThresholdMinutes(chatSettings);
 
-      const inScope: HubMessage[] = [];
-      for (const m of messages) {
-        const ageMin = msgAgeMinutes(m.created_at, nowMs);
+      const inScope: Array<{ msg: HubMessage; tsMs: number | null }> = [];
+      for (let i = 0; i < messages.length; i++) {
+        const m = messages[i];
+        const tsMs = parsedMsgTimes[i];
+        const ageMin = tsMs !== null ? Math.max(0, (nowMs - tsMs) / 60000) : null;
         if (ignoreMin !== undefined && ageMin !== null && ageMin > ignoreMin) {
           ignoredCnt++;
           continue;
         }
-        inScope.push(m);
+        inScope.push({ msg: m, tsMs });
       }
 
       const recentStartIdx = Math.max(0, inScope.length - RECENT_MESSAGES_COUNT);
-      const items: Array<{ msg: HubMessage; key: string; isCollapsed: boolean }> = [];
+      const items: Array<{ msg: HubMessage; key: string; tsMs: number | null; isCollapsed: boolean }> =
+        [];
 
-      inScope.forEach((m, idx) => {
+      inScope.forEach(({ msg: m, tsMs }, idx) => {
         const key = m.message_id;
-        const ageMin = msgAgeMinutes(m.created_at, nowMs);
+        const ageMin = tsMs !== null ? Math.max(0, (nowMs - tsMs) / 60000) : null;
 
         if (historyMode === "recent") {
           if (idx < recentStartIdx) {
@@ -832,7 +835,7 @@ export function MessageHub({
             return;
           }
           const isCollapsed = key in collapsedMsgs ? Boolean(collapsedMsgs[key]) : false;
-          items.push({ msg: m, key, isCollapsed });
+          items.push({ msg: m, key, tsMs, isCollapsed });
           return;
         }
 
@@ -857,7 +860,7 @@ export function MessageHub({
         const isCollapsed =
           key in collapsedMsgs ? Boolean(collapsedMsgs[key]) : defaultCollapsed;
         if (defaultCollapsed && isCollapsed) collapsedCnt++;
-        items.push({ msg: m, key, isCollapsed });
+        items.push({ msg: m, key, tsMs, isCollapsed });
       });
 
       return {
@@ -867,7 +870,7 @@ export function MessageHub({
         clientIgnoredCount: ignoredCnt,
         inScopeTotal: inScope.length,
       };
-    }, [messages, nowMs, historyMode, chatSettings, collapsedMsgs]);
+    }, [messages, parsedMsgTimes, nowMs, historyMode, chatSettings, collapsedMsgs]);
 
   const totalIgnoredOlder = Math.max(ignoredOlderCount, clientIgnoredCount);
   const hideLabel = formatHistoryThreshold(
@@ -1400,7 +1403,7 @@ export function MessageHub({
               </div>
             )}
 
-            {displayedMessages.map(({ msg: m, key, isCollapsed }) => (
+            {displayedMessages.map(({ msg: m, key, tsMs, isCollapsed }) => (
               <HubMessageCard
                 key={key}
                 msg={m}
@@ -1409,7 +1412,7 @@ export function MessageHub({
                 isPinned={Boolean(pinMapByKey[key])}
                 isCopied={copiedKey === key}
                 searchMatch={Boolean(searchLower)}
-                relTime={formatRelativeAge(m.created_at, nowMs)}
+                relTime={formatRelativeAgeFromMs(tsMs, m.created_at, nowMs)}
                 onExpand={handleExpandMsg}
                 onToggleCollapse={handleToggleCollapseMsg}
                 onTogglePin={handleTogglePinStable}

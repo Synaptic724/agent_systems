@@ -344,7 +344,36 @@ const TurnCard = React.memo(function TurnCard({
   );
 });
 
-export function SessionChatPane({
+function areSessionPanePropsEqual(prev: Props, next: Props): boolean {
+  return (
+    prev.session === next.session &&
+    prev.isSplitPane === next.isSplitPane &&
+    prev.allSessions === next.allSessions &&
+    prev.orderedGroups === next.orderedGroups &&
+    prev.otherSessionId === next.otherSessionId &&
+    prev.splitOpen === next.splitOpen &&
+    prev.notesGroupId === next.notesGroupId &&
+    prev.turns === next.turns &&
+    prev.ignoredOlderCount === next.ignoredOlderCount &&
+    prev.isStreaming === next.isStreaming &&
+    prev.isLoading === next.isLoading &&
+    prev.error === next.error &&
+    prev.queuedMessages === next.queuedMessages &&
+    prev.draft === next.draft &&
+    prev.pendingAttachments === next.pendingAttachments &&
+    prev.pins === next.pins &&
+    prev.contextInfo === next.contextInfo &&
+    prev.modelsCatalog === next.modelsCatalog &&
+    prev.claudeAuth === next.claudeAuth &&
+    prev.claudeLoginMsg === next.claudeLoginMsg &&
+    prev.chatSettings === next.chatSettings &&
+    prev.billingMode === next.billingMode &&
+    prev.refreshTick === next.refreshTick &&
+    prev.nowMs === next.nowMs
+  );
+}
+
+export const SessionChatPane = React.memo(function SessionChatPane({
   session,
   isSplitPane = false,
   allSessions,
@@ -2028,4 +2057,4 @@ export function SessionChatPane({
       </div>
     </main>
   );
-}
+}, areSessionPanePropsEqual);

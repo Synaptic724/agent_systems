@@ -168,6 +168,61 @@ class TestPerfOptimizations(unittest.TestCase):
         agents = asyncio.run(nats_bus.list_live_kv_agents(None, kv=_EmptyKv()))
         self.assertEqual(agents, [])
 
+    def test_list_ui_turns_passes_created_after_filter(self) -> None:
+        from datetime import datetime, timezone
+
+        executed: list[tuple[str, object]] = []
+
+        class _CaptureCursor(_FakeRawCursor):
+            def execute(self, query: str, params: object = None) -> None:
+                executed.append((query, params))
+
+        class _CaptureConn(_FakeRawConn):
+            def cursor(self) -> _CaptureCursor:
+                return _CaptureCursor([])
+
+        store = pg_store.PgMessageStore(pool_size=2)
+        cutoff = datetime(2026, 12, 26, 9, 0, 0, tzinfo=timezone.utc)
+        with mock.patch.object(store, "_open_raw_connection", return_value=_CaptureConn()):
+            rows = store.list_ui_turns("sid-1", limit=50, created_after=cutoff)
+            self.assertEqual(rows, [])
+            store.close()
+        self.assertEqual(len(executed), 1)
+        sql, params = executed[0]
+        self.assertIn("created_at > %s", sql)
+        self.assertEqual(params, ("sid-1", cutoff, 50))
+
+    def test_internet_connectivity_probe_online_and_offline(self) -> None:
+        try:
+            import ui_server
+        except ImportError:
+            self.skipTest("fastapi/nats-py not installed in stdlib unittest env")
+            return
+
+        class _FakeSock:
+            def __enter__(self) -> _FakeSock:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                pass
+
+        with (
+            mock.patch.object(ui_server.socket, "create_connection", return_value=_FakeSock()),
+            mock.patch.object(ui_server.socket, "getaddrinfo", return_value=[(2, 1, 6, "", ("1.1.1.1", 443))]),
+        ):
+            online = ui_server._probe_internet_sync()
+        self.assertTrue(online["connected"])
+        self.assertTrue(online["dns_ok"])
+        self.assertIsInstance(online["latency_ms"], int)
+        self.assertEqual(online["error"], "")
+
+        with mock.patch.object(ui_server.socket, "create_connection", side_effect=OSError("unreachable")):
+            offline = ui_server._probe_internet_sync()
+        self.assertFalse(offline["connected"])
+        self.assertFalse(offline["dns_ok"])
+        self.assertIsNone(offline["latency_ms"])
+        self.assertIn("unreachable", offline["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

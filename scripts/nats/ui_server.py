@@ -28,11 +28,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -83,8 +84,100 @@ _discover_cache: dict[str, Any] = {"ts": 0.0, "data": None, "refreshing": False}
 _models_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 _claude_auth_cache: dict[str, Any] = {"ts": 0.0, "data": None}
 _file_roots_cache: dict[str, Any] = {"ts": 0.0, "data": None}
+_internet_cache: dict[str, Any] = {"ts": 0.0, "data": None, "refreshing": False}
+_hub_overview_cache: dict[int, tuple[float, dict[str, Any]]] = {}
 _nats_lock: Optional[asyncio.Lock] = None
 _shared_nats: dict[str, Any] = {"nc": None, "js": None, "kv": None, "stream_ready": False}
+
+
+def _probe_internet_sync(timeout: float = 1.2) -> dict[str, Any]:
+    """Check WAN TCP reachability and DNS resolution without external dependencies.
+
+    Tests TCP/443 reachability to well-known public anycast endpoints
+    (``1.1.1.1``, ``8.8.8.8``) and DNS lookup for ``cloudflare.com``. Never
+    touches user credentials or local services.
+    """
+    connected = False
+    latency_ms: Optional[int] = None
+    last_err = ""
+
+    for host, port in (("1.1.1.1", 443), ("8.8.8.8", 443)):
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                latency_ms = max(1, int(round((time.perf_counter() - t0) * 1000.0)))
+                connected = True
+                last_err = ""
+                break
+        except OSError as exc:
+            last_err = str(exc)
+
+    dns_ok = False
+    if connected:
+        try:
+            socket.getaddrinfo("cloudflare.com", 443, type=socket.SOCK_STREAM)
+            dns_ok = True
+        except OSError:
+            dns_ok = False
+
+    return {
+        "connected": connected,
+        "dns_ok": dns_ok,
+        "latency_ms": latency_ms,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "error": "" if connected else (last_err or "No internet route"),
+    }
+
+
+def _refresh_internet_background() -> None:
+    """Refresh internet connectivity probe on a daemon thread (stale-while-revalidate)."""
+    with _cache_lock:
+        if _internet_cache["refreshing"]:
+            return
+        _internet_cache["refreshing"] = True
+
+    def _worker() -> None:
+        try:
+            snap = _probe_internet_sync()
+            with _cache_lock:
+                _internet_cache["ts"] = time.monotonic()
+                _internet_cache["data"] = snap
+        except Exception:
+            pass
+        finally:
+            with _cache_lock:
+                _internet_cache["refreshing"] = False
+
+    threading.Thread(target=_worker, name="internet-connectivity-probe", daemon=True).start()
+
+
+def _get_internet_status(max_age_seconds: float = 20.0, *, force: bool = False) -> dict[str, Any]:
+    """Return cached internet connectivity snapshot; never blocks steady-state health calls."""
+    if force:
+        snap = _probe_internet_sync()
+        with _cache_lock:
+            _internet_cache["ts"] = time.monotonic()
+            _internet_cache["data"] = snap
+        return dict(snap)
+
+    now = time.monotonic()
+    with _cache_lock:
+        cached = _internet_cache["data"]
+        age = now - float(_internet_cache["ts"])
+    if cached is not None:
+        if age >= max_age_seconds:
+            _refresh_internet_background()
+        return dict(cached)
+    snap = _probe_internet_sync()
+    with _cache_lock:
+        _internet_cache["ts"] = time.monotonic()
+        _internet_cache["data"] = snap
+    return dict(snap)
+
+
+def _invalidate_hub_overview_cache() -> None:
+    with _cache_lock:
+        _hub_overview_cache.clear()
 
 
 def _get_nats_lock() -> asyncio.Lock:
@@ -207,9 +300,10 @@ app.add_middleware(
 async def _startup() -> None:
     await asyncio.to_thread(store.ensure_schema)
     provider_intel._trigger_claude_scan_background(force=False)
-    # Pre-warm models catalog and session discovery on daemon threads so first UI requests are instant
+    # Pre-warm models catalog, discovery, and internet probe on daemon threads so first UI requests are instant
     threading.Thread(target=_get_cached_models, name="models-warmup", daemon=True).start()
     _refresh_discovery_background(60)
+    _refresh_internet_background()
 
 
 @app.on_event("shutdown")
@@ -337,7 +431,7 @@ class HubSendRequest(BaseModel):
 
 
 @app.get("/api/health")
-async def api_health() -> dict[str, Any]:
+async def api_health(refresh: bool = Query(default=False)) -> dict[str, Any]:
     async def _check_pg() -> dict[str, Any]:
         try:
             return await asyncio.to_thread(store.health)
@@ -353,7 +447,11 @@ async def api_health() -> dict[str, Any]:
             await _reset_shared_nats()
             return False, str(exc)
 
-    pg_health, (nats_ok, nats_err) = await asyncio.gather(_check_pg(), _check_nats())
+    pg_health, (nats_ok, nats_err), internet = await asyncio.gather(
+        _check_pg(),
+        _check_nats(),
+        asyncio.to_thread(_get_internet_status, 20.0, force=refresh),
+    )
 
     gil_fn = getattr(sys, "_is_gil_enabled", None)
     return {
@@ -365,6 +463,7 @@ async def api_health() -> dict[str, Any]:
             "free_threaded": bool(callable(gil_fn) and not gil_fn()),
             "gil_enabled": bool(gil_fn()) if callable(gil_fn) else True,
         },
+        "internet": internet,
         "nats": {"connected": nats_ok, "url": NATS_URL, "error": nats_err},
         "postgres": pg_health,
         "binaries": {
@@ -1133,17 +1232,29 @@ async def api_session_transcript(
     if request.headers.get("if-none-match") == etag:
         return Response(status_code=304, headers={"ETag": etag, "Cache-Control": "no-cache"})
 
-    async def _read_disk() -> list[dict[str, Any]]:
-        try:
-            return await asyncio.to_thread(
-                discover_sessions.read_transcript, runtime, session_id, limit
-            )
-        except OSError:
-            return []
+    try:
+        disk_turns = await asyncio.to_thread(
+            discover_sessions.read_transcript, runtime, session_id, limit
+        )
+    except OSError:
+        disk_turns = []
 
-    disk_turns, app_turns = await asyncio.gather(
-        _read_disk(),
-        asyncio.to_thread(store.list_ui_turns, session_id, limit),
+    # Only query Postgres app_turns strictly newer than the last disk turn so we never
+    # ship hundreds of KB of duplicate historical turns that the UI would discard anyway.
+    created_after: Optional[datetime] = None
+    if disk_turns:
+        last_ts = str(disk_turns[-1].get("timestamp") or "").strip()
+        if last_ts:
+            try:
+                parsed_last = datetime.fromisoformat(last_ts.replace("Z", "+00:00"))
+                if parsed_last.tzinfo is None:
+                    parsed_last = parsed_last.replace(tzinfo=timezone.utc)
+                created_after = parsed_last + timedelta(milliseconds=1500)
+            except ValueError:
+                created_after = None
+
+    app_turns = await asyncio.to_thread(
+        store.list_ui_turns, session_id, limit, created_after=created_after
     )
     now_utc = datetime.now(timezone.utc)
     disk_turns, ignored_disk = discover_sessions.filter_items_since_minutes(
@@ -1364,12 +1475,18 @@ async def api_hub_stream(request: Request) -> StreamingResponse:
 
 
 @app.get("/api/hub/overview")
-async def api_hub_overview(window: int = Query(default=15, ge=1, le=1440)) -> dict[str, Any]:
-    board, rooms, pg_health = await asyncio.gather(
-        asyncio.to_thread(store.list_agents_board, window),
-        asyncio.to_thread(store.list_rooms, None),
-        asyncio.to_thread(store.health),
-    )
+async def api_hub_overview(
+    window: int = Query(default=15, ge=1, le=1440),
+    refresh: bool = Query(default=False),
+) -> dict[str, Any]:
+    now_mono = time.monotonic()
+    if not refresh:
+        with _cache_lock:
+            hit = _hub_overview_cache.get(window)
+            if hit is not None and (now_mono - hit[0]) < 2.0:
+                return hit[1]
+
+    board, rooms, pg_health = await asyncio.to_thread(store.get_hub_overview_snapshot, window)
 
     nats_summary: dict[str, Any] = {"connected": False}
     try:
@@ -1405,13 +1522,16 @@ async def api_hub_overview(window: int = Query(default=15, ge=1, le=1440)) -> di
         await _reset_shared_nats()
         nats_summary = {"connected": False, "error": str(exc)}
 
-    return {
+    result = {
         "ok": True,
         "board": board,
         "rooms": rooms,
         "nats": nats_summary,
         "postgres": pg_health,
     }
+    with _cache_lock:
+        _hub_overview_cache[window] = (time.monotonic(), result)
+    return result
 
 
 @app.get("/api/hub/messages")
@@ -1461,6 +1581,7 @@ async def api_hub_create_room(req: RoomCreateRequest) -> dict[str, Any]:
         is_private=req.is_private,
         created_by=creator,
     )
+    _invalidate_hub_overview_cache()
     return {"ok": True, "room": record}
 
 
@@ -1487,8 +1608,11 @@ async def api_hub_send(req: HubSendRequest) -> dict[str, Any]:
     )
     try:
         if req.scope == "room":
-            return await nats_bus.cmd_room_post(ns)
-        return await nats_bus.cmd_send(ns)
+            res = await nats_bus.cmd_room_post(ns)
+        else:
+            res = await nats_bus.cmd_send(ns)
+        _invalidate_hub_overview_cache()
+        return res
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

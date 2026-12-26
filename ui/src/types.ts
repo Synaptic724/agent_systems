@@ -100,6 +100,15 @@ export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
 
 export interface HealthResponse {
   ok: boolean;
+  pid?: number;
+  started_at?: string;
+  internet?: {
+    connected: boolean;
+    dns_ok: boolean;
+    latency_ms: number | null;
+    checked_at: string;
+    error?: string;
+  };
   nats: { connected: boolean; url: string; error?: string };
   postgres: {
     connected: boolean;

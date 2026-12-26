@@ -27,7 +27,7 @@ import type {
 } from "../types";
 
 const RIGHT_META: Record<RightRailItemId, { label: string; desc: string }> = {
-  infra: { label: "Infrastructure", desc: "NATS JetStream & Postgres health" },
+  infra: { label: "Infrastructure", desc: "NATS JetStream, Postgres & Internet health" },
   runtimes: { label: "Runtimes", desc: "Antigravity & Claude CLI auth" },
   turns: { label: "Active Turns", desc: "Currently streaming sessions" },
   agents: { label: "Active Agents", desc: "15-min presence board & DMs" },
@@ -42,6 +42,7 @@ interface Props {
   onRailConfigChange: (patch: Partial<RailConfig>) => void;
   onResetRightRail: () => void;
   health: HealthResponse | null;
+  browserOnline?: boolean;
   refreshTick: number;
   onJumpToDm: (agentId: string) => void;
   onJumpToSession: (sessionId: string) => void;
@@ -55,6 +56,7 @@ export function RightStatusSidebar({
   onRailConfigChange,
   onResetRightRail,
   health,
+  browserOnline = true,
   refreshTick,
   onJumpToDm,
   onJumpToSession,
@@ -209,7 +211,18 @@ export function RightStatusSidebar({
   const pendingMap = overview?.nats.inbox_pending || {};
   const natsOk = Boolean(health?.nats?.connected);
   const pgOk = Boolean(health?.postgres?.connected);
-  const infraOk = natsOk && pgOk;
+  const netInfo = health?.internet;
+  const internetOk = browserOnline && (netInfo ? Boolean(netInfo.connected) : true);
+  const internetDnsOk = netInfo ? Boolean(netInfo.dns_ok) : true;
+  const internetDotClass = !internetOk ? "err" : internetDnsOk ? "ok" : "warn";
+  const internetStatusLabel = !internetOk
+    ? "offline"
+    : !internetDnsOk
+    ? "no dns"
+    : typeof netInfo?.latency_ms === "number"
+    ? `online · ${netInfo.latency_ms}ms`
+    : "online";
+  const infraDotClass = !(natsOk && pgOk) ? "err" : internetOk && internetDnsOk ? "ok" : "warn";
   const runtimeWarn = Boolean(health?.binaries?.claude && claudeAuth && !claudeAuth.loggedIn);
 
   const renderCollapsedIcon = (id: RightRailItemId) => {
@@ -288,7 +301,7 @@ export function RightStatusSidebar({
             const isDrop = dropItem === id && dragItem !== id;
             let indicator: React.ReactNode = null;
             if (id === "infra") {
-              indicator = <span className={`rail-mini-dot ${infraOk ? "ok" : "err"}`} />;
+              indicator = <span className={`rail-mini-dot ${infraDotClass}`} />;
             } else if (id === "runtimes") {
               indicator = <span className={`rail-mini-dot ${runtimeWarn ? "warn" : "ok"}`} />;
             } else if (id === "turns" && activeTurnIds.length > 0) {
@@ -399,6 +412,22 @@ export function RightStatusSidebar({
                 ? `${health?.postgres?.rooms_total ?? 1} rooms · ${health?.postgres?.messages_total ?? 0} rows`
                 : "offline"}
             </span>
+          </div>
+          <div
+            className="status-kv"
+            title={
+              netInfo?.error
+                ? `Internet offline: ${netInfo.error}`
+                : netInfo?.checked_at
+                ? `WAN probe checked at ${netInfo.checked_at}`
+                : "Internet connectivity"
+            }
+          >
+            <span className="status-kv-left">
+              <span className={`dot ${internetDotClass}`} />
+              Internet
+            </span>
+            <span className="status-kv-val">{internetStatusLabel}</span>
           </div>
         </div>
       );

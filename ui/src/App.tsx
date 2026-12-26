@@ -432,6 +432,9 @@ export default function App() {
   const leftPopoverElRef = useRef<HTMLDivElement | null>(null);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
   const [refreshTick, setRefreshTick] = useState(0);
   const [unreadHubCount, setUnreadHubCount] = useState(0);
   const [pendingRelay, setPendingRelay] = useState<RelayPayload | null>(null);
@@ -543,9 +546,9 @@ export default function App() {
       .catch(() => {});
   }, []);
 
-  const loadHealth = useCallback(async () => {
+  const loadHealth = useCallback(async (forceRefresh = false) => {
     try {
-      const h = await api.health();
+      const h = await api.health(forceRefresh);
       setHealth(h);
     } catch {
       setHealth(null);
@@ -553,21 +556,33 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    loadHealth();
+    void loadHealth(false);
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "hidden") {
-        void loadHealth();
+        void loadHealth(false);
       }
     }, 12000);
     const onVis = () => {
       if (document.visibilityState === "visible") {
-        void loadHealth();
+        void loadHealth(false);
       }
     };
+    const onOnline = () => {
+      setBrowserOnline(true);
+      void loadHealth(true);
+    };
+    const onOffline = () => {
+      setBrowserOnline(false);
+      void loadHealth(true);
+    };
     document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
     };
   }, [loadHealth]);
 
@@ -674,7 +689,7 @@ export default function App() {
 
   const triggerRefresh = useCallback(() => {
     setRefreshTick((t) => t + 1);
-    void loadHealth();
+    void loadHealth(true);
   }, [loadHealth]);
 
   const activeTurnCount = health?.active_turns?.length || 0;
@@ -1065,6 +1080,7 @@ export default function App() {
             })
           }
           health={health}
+          browserOnline={browserOnline}
           refreshTick={refreshTick}
           onJumpToDm={handleJumpToDm}
           onJumpToSession={handleJumpToSession}
