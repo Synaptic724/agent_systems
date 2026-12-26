@@ -29,8 +29,8 @@ export function HistoryFilterControls({
 }: Props) {
   const collapseUnit = normalizeHistoryUnit(chatSettings.collapseOlderUnit);
   const hideUnit = normalizeHistoryUnit(chatSettings.hideOlderUnit);
-  const ignoreUnit = normalizeHistoryUnit(chatSettings.ignoreOlderUnit ?? "days");
-  const ignoreVal = Math.max(1, Math.floor(Number(chatSettings.ignoreOlderValue ?? 1) || 1));
+  const ignoreUnit = normalizeHistoryUnit(chatSettings.ignoreOlderUnit ?? "hours");
+  const ignoreVal = Math.max(1, Math.floor(Number(chatSettings.ignoreOlderValue ?? 12) || 12));
 
   return (
     <div className="chat-opt-row">

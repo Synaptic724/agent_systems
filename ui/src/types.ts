@@ -81,19 +81,19 @@ export interface ChatSettings {
 }
 
 export const DEFAULT_CHAT_SETTINGS: ChatSettings = {
-  collapseEnabled: false,
-  collapseOlderMinutes: 30,
+  collapseEnabled: true,
+  collapseOlderMinutes: 15,
   collapseOlderUnit: "minutes",
-  hideEnabled: false,
-  hideOlderMinutes: 2,
-  hideOlderUnit: "hours",
-  ignoreEnabled: false,
-  ignoreOlderValue: 1,
-  ignoreOlderUnit: "days",
+  hideEnabled: true,
+  hideOlderMinutes: 15,
+  hideOlderUnit: "minutes",
+  ignoreEnabled: true,
+  ignoreOlderValue: 12,
+  ignoreOlderUnit: "hours",
   fontFamily: "sans",
   fontSize: "md",
   chatWidthMode: "wide",
-  chatWidthPx: 1200,
+  chatWidthPx: 1240,
   chatHorizontalScroll: false,
   notificationsEnabled: false,
 };

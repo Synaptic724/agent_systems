@@ -30,8 +30,8 @@ export function getHideThresholdMinutes(settings: ChatSettings): number {
 export function getIgnoreThresholdMinutes(settings: ChatSettings): number | undefined {
   if (!settings.ignoreEnabled) return undefined;
   return historyAmountToMinutes(
-    settings.ignoreOlderValue ?? 1,
-    settings.ignoreOlderUnit ?? "days"
+    settings.ignoreOlderValue ?? 12,
+    settings.ignoreOlderUnit ?? "hours"
   );
 }
 
